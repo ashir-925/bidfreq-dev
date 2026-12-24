@@ -14,7 +14,9 @@ class EstimatePdf
         $html .= '<h1>BidFreq Estimate</h1><p>'.e($data['number']).' · Version '.$release->version.'<br>'.e($data['address']).'</p>';
         $html .= '<h2>Scope of Work</h2><table><thead><tr><th>Task</th><th>Qty</th><th>Unit</th><th>Rate (USD)</th><th>Total</th></tr></thead><tbody>';
         foreach ($data['lines'] as $line) {
-            $html .= '<tr><td>'.e($line['name']).'</td><td>'.e($line['quantity']).'</td><td>'.e($line['unit']).'</td><td>'.e($line['rate']).'</td><td>'.e($line['line_total']).'</td></tr>';
+            $scope = empty($line['scope']) ? '' : '<br>'.e($line['scope']);
+            $html .= '<tr><td>'.e($line['name']).$scope.'</td><td>'.e(EstimateDisplay::quantity($line['quantity'])).'</td><td>'.e($line['unit']).'</td><td>'
+                .e(EstimateDisplay::money($line['rate'])).'</td><td>'.e(EstimateDisplay::money($line['line_total'])).'</td></tr>';
         }
         $html .= '</tbody></table><h2>Total: $'.e($data['total']).' USD</h2>';
         foreach ($data['analysis'] as $field => $value) {

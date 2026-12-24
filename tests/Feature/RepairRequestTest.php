@@ -4,6 +4,8 @@ namespace Tests\Feature;
 
 use App\Jobs\AnalyzeRepairRequest;
 use App\Jobs\SendRepairRequestNotice;
+use App\Models\LibraryTask;
+use App\Models\RepairDraft;
 use App\Models\RepairRequest;
 use App\Models\User;
 use App\Services\Estimates\DraftPricing;
@@ -11,7 +13,9 @@ use App\Services\Estimates\EstimateAiProvider;
 use App\Services\Library\PricingLibrary;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
@@ -73,6 +77,93 @@ class RepairRequestTest extends TestCase
 
         $this->actingAs($admin)->get(route('admin.repair-requests.show', $repair))->assertOk()->assertSee('First test room');
         $this->get(route('admin.repair-requests.download', [$repair, $attachment]))->assertDownload('first.jpg');
+    }
+
+    public function test_exclusion_and_restoration_keep_an_immutable_staff_only_history(): void
+    {
+        $admin = $this->importLibrary();
+        $restorer = User::factory()->create(['role' => 'admin']);
+        $customer = User::factory()->create();
+        $this->actingAs($customer)->postJson(route('repair-requests.store'), $this->payload())->assertCreated();
+        $repair = RepairRequest::sole();
+        $repair->update(['status' => 'ai_failed']);
+        $this->actingAs($admin)->post(route('admin.repair-requests.manual', $repair), [
+            'complaint' => 'Repairs needed', 'cause' => 'Wear', 'correction' => 'Repair', 'complications' => 'Access',
+            'lines' => [
+                ['task_id' => 'BF-T-079', 'quantity' => '2', 'rate' => '10.00'],
+                ['task_id' => 'BF-T-079', 'quantity' => '1', 'rate' => '25.00'],
+                ['task_id' => 'BF-T-079', 'quantity' => '1', 'rate' => '5.00'],
+            ],
+        ])->assertRedirect();
+        $draft = $repair->draft()->sole();
+        [$kept, $removed, $duplicate] = $draft->lines;
+        $save = route('admin.repair-requests.save', $repair);
+        $restore = route('admin.repair-requests.lines.restore', [$repair, $removed]);
+        $review = [
+            'review_version' => $draft->review_version, 'review_note' => 'Staff review',
+            'lines' => [
+                ['line_id' => $kept->id],
+                ['line_id' => $removed->id, 'exclude' => true, 'confirmed' => true, 'publish' => true],
+                ['line_id' => $duplicate->id, 'exclude' => true, 'exclusion_reason' => 'duplicate'],
+            ],
+        ];
+        $this->patchJson($save, $review)->assertUnprocessable()->assertJsonValidationErrors('lines.1.exclusion_reason');
+        $review['lines'][1]['exclusion_reason'] = 'other';
+        $this->patchJson($save, $review)->assertUnprocessable()->assertJsonValidationErrors('lines.1.exclusion_note');
+        $review['lines'][1]['exclusion_note'] = 'Private scope discussion';
+        $this->travelTo(now()->startOfSecond());
+        $this->postJson(route('admin.repair-requests.release', $repair), [
+            'review_version' => $draft->review_version, 'lines' => $review['lines'],
+        ])->assertUnprocessable()->assertJsonValidationErrors('approval');
+        $this->assertDatabaseCount('repair_estimate_releases', 0);
+        $this->patchJson($save, $review)->assertRedirect()->assertSessionHasNoErrors();
+        $first = $removed->fresh()->exclusionEvent;
+        $this->assertSame($admin->id, $first->user_id);
+        $this->assertTrue(now()->equalTo($first->created_at));
+        $this->assertSame($removed->id, $first->details['line_id']);
+        $this->assertSame('25.000000', $first->details['line']['rate']);
+        $this->assertSame('20.00', $draft->fresh()->total);
+        $this->assertCount(2, $draft->excludedLines);
+        $this->assertFalse($removed->fresh()->publish_requested);
+        $this->assertNull($removed->fresh()->published_task_id);
+        $this->postJson(route('admin.repair-requests.lines.publish', [$repair, $removed]), ['review_version' => 1])->assertNotFound();
+        $this->patchJson($save, $review)->assertUnprocessable()->assertJsonValidationErrors('review_version');
+
+        $this->actingAs($customer)->postJson($restore, ['review_version' => 1])->assertForbidden();
+        $this->get(route('admin.repair-requests.show', $repair))->assertForbidden();
+        $this->actingAs($restorer)->get(route('admin.repair-requests.show', $repair))
+            ->assertOk()->assertSee('Excluded items')->assertSee('Private scope discussion');
+        $this->postJson($restore, ['review_version' => 0])->assertUnprocessable()->assertJsonValidationErrors('review_version');
+        $this->travel(1)->minutes();
+        $this->post($restore, ['review_version' => 1])->assertRedirect();
+        $restored = $repair->events()->where('action', 'line_restored')->sole();
+        $this->assertSame($restorer->id, $restored->user_id);
+        $this->assertTrue(now()->equalTo($restored->created_at));
+        $this->assertSame($first->id, $restored->details['exclusion_event_id']);
+        $this->assertNull($removed->fresh()->line_total);
+        $this->assertSame('20.00', $draft->fresh()->total);
+        $this->patchJson($save, ['review_version' => 2, 'review_note' => 'Separate scope confirmed', 'lines' => [
+            ['line_id' => $kept->id],
+            ['line_id' => $removed->id, 'scope' => 'Second area', 'confirmed' => true],
+        ]])->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertSame('45.00', $draft->fresh()->total);
+        $this->patchJson($save, ['review_version' => 3, 'review_note' => 'Scope revised', 'lines' => [
+            ['line_id' => $kept->id],
+            ['line_id' => $removed->id, 'exclude' => true, 'exclusion_reason' => 'customer_declined'],
+        ]])->assertRedirect()->assertSessionHasNoErrors();
+        $this->patchJson($save, ['review_version' => 4, 'review_note' => 'Reviewed again', 'lines' => [
+            ['line_id' => $kept->id],
+        ]])->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertSame('Private scope discussion', $first->fresh()->details['note']);
+        $this->assertSame('customer_declined', $removed->fresh()->exclusionEvent->details['reason']);
+        $this->assertSame('Second area', $removed->fresh()->exclusionEvent->details['line']['scope']);
+        $this->assertSame('20.00', $draft->fresh()->total);
+        $this->post(route('admin.repair-requests.release', $repair), ['review_version' => 5])->assertRedirect();
+        $snapshot = $repair->releases()->sole()->snapshot;
+        $this->assertCount(1, $snapshot['lines']);
+        $this->assertSame('20.00', $snapshot['total']);
+        $this->actingAs($customer)->get(route('repair-requests.show', $repair))
+            ->assertOk()->assertDontSee('Private scope discussion')->assertDontSee('Second area');
     }
 
     public function test_gemini_draft_prices_from_library_flags_items_and_stays_private(): void
@@ -137,9 +228,12 @@ class RepairRequestTest extends TestCase
         $job->handle(app(EstimateAiProvider::class), app(DraftPricing::class));
         $job->assertReleased(60);
         $this->assertSame('ai_retrying', $repair->fresh()->status);
+        $this->travel(60)->seconds();
         $job->handle(app(EstimateAiProvider::class), app(DraftPricing::class));
 
         $this->assertSame('ai_failed', $repair->fresh()->status);
+        $job->handle(app(EstimateAiProvider::class), app(DraftPricing::class));
+        Http::assertSentCount(4);
         $this->assertSame($repair->attempts()->orderBy('id')->first()->input, $repair->attempts()->latest('id')->first()->input);
         $this->assertDatabaseCount('repair_drafts', 0);
         Queue::assertPushed(SendRepairRequestNotice::class, fn ($job) => $job->kind === 'failed');
@@ -152,6 +246,7 @@ class RepairRequestTest extends TestCase
 
         $retry = (new AnalyzeRepairRequest($repair->id, 2))->withFakeQueueInteractions();
         $retry->handle(app(EstimateAiProvider::class), app(DraftPricing::class));
+        $this->travel(60)->seconds();
         $retry->handle(app(EstimateAiProvider::class), app(DraftPricing::class));
         $payload = array_intersect_key($this->sampleAnalysis([]), array_flip(['complaint', 'cause', 'correction', 'complications']));
         $this->postJson(route('admin.repair-requests.manual', $repair), $payload + [
@@ -220,7 +315,7 @@ class RepairRequestTest extends TestCase
             'review_note' => 'Reviewed dimensions and excluded unrelated work',
             'lines' => [
                 ['line_id' => $priced->id, 'task_id' => 'BF-T-003', 'quantity' => '1500', 'rate' => '0.80'],
-                ['line_id' => $unmatched->id, 'exclude' => true],
+                ['line_id' => $unmatched->id, 'exclude' => true, 'exclusion_reason' => 'outside_scope'],
             ],
         ];
         $this->patchJson(route('admin.repair-requests.save', $repair), $review)->assertUnprocessable()->assertJsonValidationErrors('lines.0.override_reason');
@@ -395,6 +490,49 @@ class RepairRequestTest extends TestCase
         $this->get(route('dashboard'))->assertOk()->assertSee('Rejected')->assertDontSee('Review estimate');
     }
 
+    public function test_gemini_credential_rejection_stops_the_run_without_fallback_or_backoff(): void
+    {
+        $admin = User::factory()->create(['role' => 'admin']);
+        $this->actingAs(User::factory()->create())->postJson(route('repair-requests.store'), $this->payload())->assertCreated();
+        $repair = RepairRequest::sole();
+        Http::fake(['*' => Http::response(['error' => ['message' => 'private provider fixture']], 401)]);
+
+        $job = (new AnalyzeRepairRequest($repair->id, 1))->withFakeQueueInteractions();
+        $job->handle(app(EstimateAiProvider::class), app(DraftPricing::class));
+        $job->handle(app(EstimateAiProvider::class), app(DraftPricing::class));
+        Http::assertSentCount(1);
+        $job->assertNotReleased();
+        $this->assertSame('ai_failed', $repair->fresh()->status);
+        $attempt = $repair->attempts()->sole();
+        $this->assertTrue($attempt->hasCredentialFailure());
+        $this->assertNull($attempt->response);
+        $this->assertNull($attempt->retry_at);
+        $this->actingAs($admin)->get(route('admin.estimate-review', $repair))
+            ->assertOk()->assertSee('Update GEMINI_API_KEY')->assertDontSee('private provider fixture');
+    }
+
+    public function test_admin_can_retry_an_existing_401_failure_without_waiting_for_backoff(): void
+    {
+        $admin = User::factory()->create(['role' => 'admin']);
+        $this->actingAs(User::factory()->create())->postJson(route('repair-requests.store'), $this->payload())->assertCreated();
+        $repair = RepairRequest::sole();
+        $repair->update(['status' => 'ai_retrying']);
+        $repair->attempts()->create([
+            'run' => 1, 'attempt' => 1, 'outcome' => 'failed', 'input' => [],
+            'error' => 'Provider http error (HTTP 401)', 'retry_at' => now()->addMinutes(2),
+        ]);
+        $this->actingAs($admin)->get(route('admin.estimate-review', $repair))->assertSee('Update GEMINI_API_KEY');
+        $this->post(route('admin.repair-requests.retry', $repair), ['analysis_run' => 1])->assertSessionHas('status');
+        $this->assertSame(2, $repair->fresh()->ai_run);
+
+        $this->fakeAnalysis();
+        (new AnalyzeRepairRequest($repair->id, 1))->handle(app(EstimateAiProvider::class), app(DraftPricing::class));
+        Http::assertNothingSent();
+        (new AnalyzeRepairRequest($repair->id, 2))->handle(app(EstimateAiProvider::class), app(DraftPricing::class));
+        Http::assertSentCount(1);
+        $this->assertSame('draft', $repair->fresh()->status);
+    }
+
     public function test_gemini_uses_the_previous_model_when_the_primary_is_unavailable(): void
     {
         config([
@@ -422,6 +560,564 @@ class RepairRequestTest extends TestCase
         $this->assertSame('1.24', $display::hours('1.236000'));
         $this->assertSame('100', $display::quantity('100.000000'));
         $this->assertSame('—', $display::money(null));
+    }
+
+    public function test_incomplete_review_saves_and_custom_price_releases_only_the_saved_values(): void
+    {
+        [$admin, $repair] = $this->unmatchedDraft();
+        $line = $repair->draft->lines->sole();
+        $save = route('admin.repair-requests.save', $repair);
+        $send = route('admin.repair-requests.release', $repair);
+
+        $this->actingAs($admin)->patch($save, $this->reviewData(0, [['line_id' => $line->id]]))->assertRedirect();
+        $this->assertSame(['Unmatched work'], $line->fresh()->flags);
+        $this->assertSame('0.00', $repair->draft()->sole()->total);
+        $this->postJson($send, ['review_version' => 1])->assertUnprocessable()->assertJsonValidationErrors('approval');
+
+        $item = $this->customRow($line->id);
+        $this->patch($save, $this->reviewData(1, [$item]))->assertRedirect();
+        $this->assertSame('37.66', $line->fresh()->line_total);
+        $this->assertSame($admin->id, $line->fresh()->created_by);
+        $this->assertDatabaseCount('library_tasks', 162);
+        $this->assertDatabaseHas('repair_estimate_events', ['repair_request_id' => $repair->id, 'action' => 'custom_line_created', 'user_id' => $admin->id]);
+        $this->get(route('admin.estimate-review', $repair))->assertOk()->assertSee('Custom estimate item')
+            ->assertSee('Also save this item to the BidFreq Pricing Library for future use.');
+
+        $form = $this->reviewData(2, [$item]);
+        $form['review_note'] = '';
+        $form['review_form'] = '1';
+        $form['review_complete'] = '1';
+        $changed = $form;
+        $changed['lines'][0]['quantity'] = '2';
+        $this->patchJson($send, $changed)->assertUnprocessable()->assertJsonValidationErrors('approval');
+        $this->postJson($send, ['review_version' => 1])->assertUnprocessable()->assertJsonValidationErrors('review_version');
+        $this->assertDatabaseCount('repair_estimate_releases', 0);
+        $form['review_lines_json'] = json_encode($form['lines'], JSON_THROW_ON_ERROR);
+        unset($form['lines']);
+        $this->patch($send, $form)->assertRedirect()->assertSessionHasNoErrors();
+        $this->postJson($send, ['review_version' => 2])->assertUnprocessable();
+        $release = $repair->releases()->sole();
+        $this->assertSame('37.66', $release->snapshot['total']);
+        $this->assertSame('custom', $release->snapshot['lines'][0]['pricing_kind']);
+        $this->assertNull($release->snapshot['lines'][0]['task_id']);
+        $this->assertSame('Kitchen ceiling', $release->snapshot['lines'][0]['scope']);
+
+        $customer = $repair->customer;
+        $this->actingAs($customer)->get(route('repair-requests.show', $repair))
+            ->assertOk()->assertSee('Specialized ceiling repair')->assertSee('Kitchen ceiling');
+        $decision = ['release_id' => $release->id, 'decision' => 'approve', 'signature' => 'Sample Customer', 'acceptance' => '1'];
+        $this->post(route('repair-requests.decision', $repair), $decision)->assertRedirect();
+        $this->postJson(route('repair-requests.decision', $repair), $decision)->assertUnprocessable();
+        $this->assertDatabaseCount('projects', 1);
+    }
+
+    public function test_opt_in_publishes_a_separate_audited_library_task_and_preserves_the_estimate(): void
+    {
+        [$admin, $repair] = $this->unmatchedDraft();
+        $line = $repair->draft->lines->sole();
+        $this->actingAs($admin)->patch(route('admin.repair-requests.save', $repair), $this->reviewData(0, [
+            $this->customRow($line->id) + ['publish' => true],
+        ]))->assertRedirect()->assertSessionHasNoErrors();
+
+        $line->refresh();
+        $task = LibraryTask::findOrFail($line->published_task_id);
+        $this->assertStringStartsWith('BF-C-', $task->task_id);
+        $this->assertSame('30.124000', $task->bidfreq_standard_rate);
+        $this->assertSame('37.66', $line->line_total);
+        $this->assertNull($line->task_id);
+        $this->assertNull($line->library_version_id);
+        $this->assertSame($admin->id, $line->published_by);
+        $this->assertNull($task->evergreen_typical);
+        $this->assertNull($task->standard_hours);
+        $this->assertDatabaseHas('library_versions', ['id' => $task->library_version_id, 'action' => 'custom_publish', 'user_id' => $admin->id]);
+        $this->assertDatabaseHas('library_task_changes', ['task_id' => $task->task_id, 'library_version_id' => $task->library_version_id]);
+        $this->assertDatabaseHas('repair_estimate_events', ['repair_request_id' => $repair->id, 'action' => 'custom_line_published', 'user_id' => $admin->id]);
+        $this->postJson(route('admin.repair-requests.lines.publish', [$repair, $line->id]), ['review_version' => 1])
+            ->assertOk()->assertJsonPath('task_id', $task->task_id);
+        $this->assertDatabaseCount('library_tasks', 163);
+
+        $format = app(\App\Services\Library\LibraryFormat::class);
+        $export = $format->row($task);
+        $this->assertSame($export, $format->normalizedRow($format->normalize(array_map(fn ($value) => $value ?? '', $export))));
+        $this->get(route('admin.library.edit', $task))->assertOk();
+        $this->post(route('admin.repair-requests.release', $repair), ['review_version' => 1])->assertRedirect();
+        $release = $repair->releases()->sole();
+        app(PricingLibrary::class)->edit($task, array_replace($export, ['bidfreq_standard_rate' => '50']), $admin, (string) $task->library_version_id);
+        $this->assertSame('30.124000', $release->fresh()->snapshot['lines'][0]['rate']);
+        $this->assertSame('37.66', $release->fresh()->snapshot['total']);
+    }
+
+    public function test_failed_publication_keeps_the_saved_line_and_can_be_retried_safely(): void
+    {
+        [$admin, $repair] = $this->unmatchedDraft();
+        $line = $repair->draft->lines->sole();
+        $failed = false;
+        Event::listen('eloquent.creating: '.LibraryTask::class, function (LibraryTask $task) use (&$failed) {
+            if (!$failed && str_starts_with($task->task_id, 'BF-C-')) {
+                $failed = true;
+                throw new \RuntimeException('private publication failure fixture');
+            }
+        });
+
+        $publish = route('admin.repair-requests.lines.publish', [$repair, $line->id]);
+        $this->actingAs($repair->customer)->postJson($publish, ['review_version' => 0])->assertForbidden();
+        $this->actingAs($admin)->patch(route('admin.repair-requests.save', $repair), $this->reviewData(0, [
+            $this->customRow($line->id) + ['publish' => true],
+        ]))->assertRedirect()->assertSessionHas('error', fn ($message) => str_contains($message, 'kept in the estimate')
+            && ! str_contains($message, 'private publication'));
+        $this->assertTrue($line->fresh()->publish_requested);
+        $this->assertSame('37.66', $line->fresh()->line_total);
+        $this->assertDatabaseCount('library_tasks', 162);
+        $this->assertDatabaseCount('library_versions', 1);
+        $this->get(route('admin.estimate-review', $repair))->assertOk()->assertSee('Retry Library publishing');
+        $this->postJson($publish, ['review_version' => 0])->assertUnprocessable()->assertJsonValidationErrors('publish');
+        $this->postJson($publish, ['review_version' => 1])->assertOk();
+        $this->assertDatabaseCount('library_tasks', 163);
+        $this->assertFalse($line->fresh()->publish_requested);
+    }
+
+    public function test_invalid_custom_pricing_and_repeated_scope_do_not_enter_releasable_totals(): void
+    {
+        [$admin, $repair] = $this->unmatchedDraft();
+        $line = $repair->draft->lines->sole();
+        $item = $this->customRow($line->id);
+        $save = route('admin.repair-requests.save', $repair);
+        $this->actingAs($admin)->patchJson($save, $this->reviewData(0, [
+            array_replace($item, ['quantity' => '0', 'rate' => '-1']),
+        ]))->assertUnprocessable()->assertJsonValidationErrors(['lines.0.quantity', 'lines.0.rate']);
+        $this->patchJson($save, $this->reviewData(0, [
+            array_replace($item, ['unit' => '123']),
+        ]))->assertUnprocessable()->assertJsonValidationErrors('lines.0.unit');
+
+        $new = $this->customRow();
+        $response = $this->from(route('admin.estimate-review', $repair))->patch($save, $this->reviewData(0, [
+            $item, array_replace($new, ['quantity' => '-1', 'description' => 'Unsaved second repair']),
+        ]))->assertRedirect()->assertSessionHasErrors('lines.1.quantity');
+        $this->followRedirects($response)->assertSee('Unsaved second repair');
+
+        $this->patch($save, $this->reviewData(0, [$item, $new]))->assertRedirect()->assertSessionHasNoErrors();
+        $draft = $repair->draft()->sole();
+        $this->assertSame('0.00', $draft->total);
+        $this->assertCount(2, $draft->lines->filter(fn ($line) => in_array(DraftPricing::DUPLICATE_SCOPE, $line->flags, true)));
+        $this->postJson(route('admin.repair-requests.release', $repair), ['review_version' => 1])->assertUnprocessable();
+        $this->patch($save, $this->reviewData(1, [
+            $item, array_replace($new, ['line_id' => $draft->lines->last()->id, 'scope' => 'Upstairs hall']),
+        ]))->assertRedirect();
+        $this->assertSame('75.32', $draft->fresh()->total);
+    }
+
+    public function test_saved_gemini_response_survives_pricing_failure_and_queue_redelivery(): void
+    {
+        $this->actingAs(User::factory()->create())->postJson(route('repair-requests.store'), $this->payload())->assertCreated();
+        $repair = RepairRequest::sole();
+        $this->fakeAnalysis();
+        $failed = false;
+        Event::listen('eloquent.creating: '.RepairDraft::class, function () use (&$failed) {
+            if (!$failed) {
+                $failed = true;
+                throw new \RuntimeException('private database persistence fixture');
+            }
+        });
+        $job = (new AnalyzeRepairRequest($repair->id, 1))->withFakeQueueInteractions();
+        $job->handle(app(EstimateAiProvider::class), app(DraftPricing::class));
+        $job->assertReleased(60);
+        $attempt = $repair->attempts()->sole();
+        $this->assertSame('response_received', $attempt->outcome);
+        $this->assertNotNull($attempt->validated_text);
+        $this->assertDatabaseCount('repair_drafts', 0);
+        $job->handle(app(EstimateAiProvider::class), app(DraftPricing::class));
+        Http::assertSentCount(1);
+
+        $this->travel(60)->seconds();
+        $job->handle(app(EstimateAiProvider::class), app(DraftPricing::class));
+        $job->handle(app(EstimateAiProvider::class), app(DraftPricing::class));
+        Http::assertSentCount(1);
+        $this->assertDatabaseCount('repair_drafts', 1);
+        $this->assertDatabaseCount('repair_ai_attempts', 1);
+        $this->assertSame('succeeded', $attempt->fresh()->outcome);
+        $this->assertNull($attempt->fresh()->validated_text);
+        $this->assertNotNull($attempt->fresh()->response);
+    }
+
+    public function test_interrupted_ai_worker_lease_prevents_an_overlapping_provider_call(): void
+    {
+        $this->actingAs(User::factory()->create())->postJson(route('repair-requests.store'), $this->payload())->assertCreated();
+        $repair = RepairRequest::sole();
+        $previous = $repair->attempts()->create([
+            'run' => 1, 'attempt' => 1, 'outcome' => 'running', 'lease_token' => (string) Str::uuid(),
+            'lease_expires_at' => now()->addSeconds(30), 'input' => [
+                'instruction' => 'Fixture', 'files' => [], 'evidence' => ['library' => []],
+            ],
+        ]);
+        $this->fakeAnalysis();
+        $job = (new AnalyzeRepairRequest($repair->id, 1))->withFakeQueueInteractions();
+        $job->handle(app(EstimateAiProvider::class), app(DraftPricing::class));
+        Http::assertNothingSent();
+        $this->travel(31)->seconds();
+        $job->handle(app(EstimateAiProvider::class), app(DraftPricing::class));
+        $job->handle(app(EstimateAiProvider::class), app(DraftPricing::class));
+        Http::assertSentCount(1);
+        $this->assertSame('failed', $previous->fresh()->outcome);
+        $this->assertSame('succeeded', $repair->attempts()->where('attempt', 2)->sole()->outcome);
+        $this->assertDatabaseCount('repair_drafts', 1);
+    }
+
+    public function test_terminal_database_job_failure_waits_for_the_lease_and_preserves_the_checkpoint(): void
+    {
+        $admin = User::factory()->create(['role' => 'admin']);
+        $this->actingAs(User::factory()->create())->postJson(route('repair-requests.store'), $this->payload())->assertCreated();
+        $repair = RepairRequest::sole();
+        $attempt = $repair->attempts()->create([
+            'run' => 1, 'attempt' => 1, 'outcome' => 'response_received',
+            'lease_token' => (string) Str::uuid(), 'lease_expires_at' => now()->addSeconds(30),
+            'validated_text' => json_encode($this->sampleAnalysis([]), JSON_THROW_ON_ERROR),
+            'input' => ['files' => [], 'evidence' => ['library' => []]],
+        ]);
+        Queue::swap($this->realQueue);
+        AnalyzeRepairRequest::dispatch($repair->id, 1)->onConnection('database');
+        $queue = Queue::connection('database');
+        $removed = $queue->pop();
+        $removed->fail(new \RuntimeException('Terminal queue fixture'));
+        $this->assertTrue($removed->isDeleted());
+        $this->assertSame('ai_pending', $repair->fresh()->status);
+        $this->assertNull($queue->pop());
+        $this->actingAs($admin)->post(route('admin.repair-requests.retry', $repair))->assertSessionHas('error');
+        $this->assertNotNull($attempt->fresh()->lease_token);
+        $this->travel(1)->seconds();
+        $this->patch(route('admin.repair-requests.nte', $repair), ['nte' => '20.00'])->assertSessionHasNoErrors();
+
+        $this->travel(32)->seconds();
+        $finalizer = $queue->pop();
+        $this->assertNotNull($finalizer);
+        $finalizer->fire();
+        $this->assertSame('ai_failed', $repair->fresh()->status);
+        $this->assertNull($attempt->fresh()->lease_token);
+        $this->assertNotNull($attempt->fresh()->validated_text);
+        Http::assertNothingSent();
+        Mail::shouldReceive('raw')->once()->andThrow(new \RuntimeException('Private SMTP fixture'));
+        try {
+            (new SendRepairRequestNotice($repair->id, 'failed', $admin->id))->handle();
+            $this->fail('A mail transport failure must surface as a queue error.');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame('Request email delivery failed.', $exception->getMessage());
+        }
+        $this->assertSame('ai_failed', $repair->fresh()->status);
+    }
+
+    public function test_admin_can_recover_an_expired_checkpoint_once_and_stale_finalizers_cannot_interrupt_it(): void
+    {
+        $owner = User::factory()->create();
+        $admin = User::factory()->create(['role' => 'admin']);
+        $this->actingAs($owner)->postJson(route('repair-requests.store'), $this->payload())->assertCreated();
+        $repair = RepairRequest::sole();
+        $attempt = $repair->attempts()->create([
+            'run' => 1, 'attempt' => 1, 'outcome' => 'response_received',
+            'lease_token' => (string) Str::uuid(), 'lease_expires_at' => now()->addSeconds(30),
+            'validated_text' => json_encode($this->sampleAnalysis([]), JSON_THROW_ON_ERROR),
+            'input' => ['files' => [], 'evidence' => ['library' => []]],
+        ]);
+        (new AnalyzeRepairRequest($repair->id, 1))->failed(new \RuntimeException('Worker stopped'));
+        $finalizer = Queue::pushed(AnalyzeRepairRequest::class)->last();
+        $this->assertNotNull($finalizer->terminalFence);
+        $this->travel(32)->seconds();
+        $retry = route('admin.repair-requests.retry', $repair);
+        $this->postJson($retry)->assertForbidden();
+        $this->actingAs($admin)->post($retry)->assertSessionHas('status', 'The saved AI response is queued for recovery.');
+        $this->post($retry)->assertSessionHas('error');
+        Queue::assertPushed(AnalyzeRepairRequest::class, 3); // Intake, terminal check, and one Admin recovery.
+        $this->assertSame(1, $repair->fresh()->ai_run);
+
+        $finalizer->handle(app(EstimateAiProvider::class), app(DraftPricing::class));
+        $this->assertSame('ai_retrying', $repair->fresh()->status);
+        $job = new AnalyzeRepairRequest($repair->id, 1);
+        $job->handle(app(EstimateAiProvider::class), app(DraftPricing::class));
+        $job->handle(app(EstimateAiProvider::class), app(DraftPricing::class));
+        Http::assertNothingSent();
+        $this->assertSame('succeeded', $attempt->fresh()->outcome);
+        $this->assertDatabaseCount('repair_drafts', 1);
+    }
+
+    public function test_gemini_logs_each_call_and_excludes_provider_bodies_and_customer_data(): void
+    {
+        $this->actingAs(User::factory()->create())->postJson(route('repair-requests.store'), $this->payload())->assertCreated();
+        $repair = RepairRequest::sole();
+        $logs = new \Monolog\Handler\TestHandler;
+        Log::channel('daily')->getLogger()->pushHandler($logs);
+        try {
+            Http::fake([
+                '*gemini-3.8-flash:generateContent' => Http::response(['error' => 'private provider error fixture'], 503),
+                '*gemini-3.1-flash-lite:generateContent' => Http::response($this->analysisResponse()),
+            ]);
+            (new AnalyzeRepairRequest($repair->id, 1))->withFakeQueueInteractions()->handle(app(EstimateAiProvider::class), app(DraftPricing::class));
+            $records = collect($logs->getRecords())->map(fn ($record) => $record->context);
+            $calls = $records->where('action', 'ai.provider.completed')->values();
+            $this->assertCount(2, $calls);
+            $this->assertSame(['try_fallback', 'stop'], $calls->pluck('retry_decision')->all());
+            $this->assertSame([503, 200], $calls->pluck('http_status')->all());
+            $this->assertSame([$repair->id, $repair->id], $calls->pluck('repair_request_id')->all());
+            $this->assertSame([1, 1], $calls->pluck('analysis_run')->all());
+            $this->assertSame([1, 1], $calls->pluck('worker_attempt')->all());
+            $this->assertCount(2, $records->where('action', 'ai.provider.started'));
+            $this->assertGreaterThanOrEqual(0, $calls[0]['duration_ms']);
+            $this->assertStringNotContainsString('private provider error fixture', $records->toJson());
+            $this->assertStringNotContainsString('test-key', $records->toJson());
+            $this->assertStringNotContainsString('First test room', $records->toJson());
+            Http::assertSentCount(2);
+        } finally {
+            Log::channel('daily')->getLogger()->popHandler();
+        }
+    }
+
+    public function test_review_requires_csrf_and_intake_rejects_unsafe_file_types(): void
+    {
+        $customer = User::factory()->create();
+        $payload = $this->payload();
+        $text = UploadedFile::fake()->createWithContent('invalid.jpg', '<p>This is text, not an image.</p>');
+        $payload['photos'][0] = new UploadedFile($text->getPathname(), 'invalid.jpg', 'image/jpeg', UPLOAD_ERR_OK, true);
+        $this->actingAs($customer)->postJson(route('repair-requests.store'), $payload)
+            ->assertUnprocessable()->assertJsonValidationErrors('photos.0');
+        $this->assertDatabaseCount('repair_requests', 0);
+
+        [$admin, $repair] = $this->unmatchedDraft();
+        $this->actingAs($admin);
+        $environment = app()->environment();
+        app()->instance('env', 'local');
+        try {
+            $this->patchJson(route('admin.repair-requests.save', $repair), $this->reviewData(0, []))->assertStatus(419);
+        } finally {
+            app()->instance('env', $environment);
+        }
+        $this->assertSame(0, $repair->draft()->sole()->review_version);
+    }
+
+    public function test_measurement_correction_keeps_customer_inputs_and_reanalysis_keeps_custom_pricing(): void
+    {
+        [$admin, $repair] = $this->unmatchedDraft();
+        $line = $repair->draft->lines->sole();
+        $item = $this->customRow($line->id);
+        $save = route('admin.repair-requests.save', $repair);
+        $measurements = route('admin.repair-requests.measurements', $repair);
+        $this->actingAs($admin)->patch($save, $this->reviewData(0, [$item]))->assertRedirect();
+
+        $this->patch($measurements, [
+            'measurement_review_version' => '1', 'home_sqft' => '1450', 'stories' => '2',
+            'dimensions' => [['label' => 'First room', 'area' => '22']], 'measurement_note' => 'Verified the floor plan.',
+        ])->assertRedirect()->assertSessionHasNoErrors();
+        $repair->refresh();
+        $this->assertSame('1500.00', $repair->home_sqft);
+        $this->assertSame('1450.00', $repair->estimateMeasurements()['home_sqft']);
+        $this->assertContains(DraftPricing::MEASUREMENTS_CHANGED, $line->fresh()->flags);
+        $this->assertSame('0.00', $repair->draft->total);
+        $this->postJson(route('admin.repair-requests.release', $repair), ['review_version' => 2])->assertUnprocessable();
+
+        $this->patch($save, $this->reviewData(2, [$item + ['confirmed' => true]]))->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertSame('37.66', $line->fresh()->line_total);
+        $this->post(route('admin.repair-requests.retry', $repair))->assertRedirect();
+        (new AnalyzeRepairRequest($repair->id, 2))->withFakeQueueInteractions()->handle(app(EstimateAiProvider::class), app(DraftPricing::class));
+
+        Http::assertSent(function ($request) {
+            $body = json_decode($request['contents'][0]['parts'][0]['text'], true);
+            return $body['home_sqft'] === '1450.00' && $body['damaged_areas'][0]['area'] === '22';
+        });
+        $this->assertSame('37.66', $line->fresh()->line_total);
+        $this->assertDatabaseCount('repair_drafts', 1);
+        $this->assertNotSame(3, $repair->draft()->sole()->review_version);
+    }
+
+    public function test_existing_draft_keeps_its_library_price_snapshot_when_a_task_changes_pricing_mode(): void
+    {
+        [$admin, $repair] = $this->unmatchedDraft();
+        $line = $repair->draft->lines->sole();
+        $quote = ['line_id' => $line->id, 'task_id' => 'BF-T-079', 'quantity' => '2', 'rate' => '15'];
+        $fixed = ['task_id' => 'BF-T-001', 'quantity' => '4', 'rate' => '1.50', 'override_reason' => 'Agreed scope adjustment'];
+        $save = route('admin.repair-requests.save', $repair);
+        $this->actingAs($admin)->patch($save, $this->reviewData(0, [$quote, $fixed]))->assertRedirect()->assertSessionHasNoErrors();
+        $fixed['line_id'] = $repair->draft()->sole()->lines()->where('task_id', 'BF-T-001')->sole()->id;
+        $library = app(PricingLibrary::class);
+        foreach (['BF-T-079' => '50', 'BF-T-001' => 'Quote by scope'] as $taskId => $newRate) {
+            $task = LibraryTask::findOrFail($taskId);
+            $fields = array_replace($library->format->row($task), ['bidfreq_standard_rate' => $newRate]);
+            $library->edit($task, $fields, $admin, (string) $task->library_version_id);
+        }
+
+        $this->get(route('admin.estimate-review', $repair))->assertOk()->assertSee('value="15"', false);
+        $this->patch($save, $this->reviewData(1, [$quote, $fixed]))->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertSame('15.000000', $line->fresh()->rate);
+        $this->assertSame('1.250000', $repair->draft()->sole()->lines()->whereKey($fixed['line_id'])->sole()->original_rate);
+        $this->assertSame('36.00', $repair->draft()->sole()->total);
+    }
+
+    public function test_quantity_and_unit_reasons_survive_repeated_unchanged_saves_and_block_release(): void
+    {
+        [$admin, $repair] = $this->unmatchedDraft();
+        $draft = $repair->draft()->sole();
+        $draft->lines()->delete();
+        $rows = [];
+        $reasons = ['Invalid quantity basis', 'Unit does not match the Library', DraftPricing::CONFIRM_UNIT, DraftPricing::MEASUREMENTS_CHANGED];
+        foreach ($reasons as $index => $reason) {
+            $task = $index === 2 ? 'BF-T-027' : 'BF-T-001';
+            $line = $draft->lines()->create([
+                'task_id' => $task, 'name' => 'Review fixture', 'quantity' => '2',
+                'source' => 'ai', 'evidence' => [], 'flags' => [$reason],
+            ]);
+            $rows[] = ['line_id' => $line->id, 'task_id' => $task, 'quantity' => '2.000', 'scope' => "Area $index", 'rate' => '5', 'override_reason' => 'Verified repair rate'];
+        }
+        $this->actingAs($admin);
+        $save = route('admin.repair-requests.save', $repair);
+        $release = route('admin.repair-requests.release', $repair);
+        foreach ([0, 1] as $version) {
+            $this->patch($save, $this->reviewData($version, $rows))->assertSessionHasNoErrors();
+            foreach ($draft->lines()->get() as $index => $line) {
+                $this->assertContains($reasons[$index], $line->flags);
+                $this->assertNull($line->line_total);
+            }
+            $this->postJson($release, ['review_version' => $version + 1])->assertUnprocessable();
+        }
+        foreach ($rows as &$row) {
+            $row['quantity'] = '3';
+        }
+        unset($row);
+        $this->patch($save, $this->reviewData(2, $rows))->assertSessionHasNoErrors();
+        $this->assertSame([[], [$reasons[1]], [$reasons[2]], []], $draft->lines()->get()->pluck('flags')->all());
+        $this->postJson($release, ['review_version' => 3])->assertUnprocessable();
+        $rows[1]['confirmed'] = $rows[2]['confirmed'] = true;
+        $this->patch($save, $this->reviewData(3, $rows))->assertSessionHasNoErrors();
+        unset($rows[1]['confirmed'], $rows[2]['confirmed']);
+        $this->patch($save, $this->reviewData(4, $rows))->assertSessionHasNoErrors();
+        $this->post($release, ['review_version' => 5])->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertSame('60.00', $repair->releases()->sole()->snapshot['total']);
+    }
+
+    public function test_revision_reply_can_be_explicitly_reanalysed_without_overwriting_the_release(): void
+    {
+        [$admin, $repair] = $this->unmatchedDraft();
+        $owner = $repair->customer;
+        $row = $this->customRow($repair->draft->lines->sole()->id);
+        $releaseRoute = route('admin.repair-requests.release', $repair);
+        $decision = route('repair-requests.decision', $repair);
+        $retry = route('admin.repair-requests.retry', $repair);
+        $this->actingAs($admin)->patch(route('admin.repair-requests.save', $repair), $this->reviewData(0, [$row]))->assertSessionHasNoErrors();
+        $this->post($releaseRoute, ['review_version' => 1])->assertSessionHasNoErrors();
+        $first = $repair->releases()->sole();
+        $this->actingAs($owner)->post($decision, [
+            'release_id' => $first->id, 'decision' => 'revise', 'comment' => 'Review the affected area.',
+        ])->assertSessionHasNoErrors();
+        $this->actingAs($admin)->post(route('admin.repair-requests.disposition', $repair), [
+            'action' => 'needs_info', 'message' => 'Please confirm the room.',
+        ])->assertSessionHasNoErrors();
+        $this->actingAs($owner)->post(route('repair-requests.respond', $repair), ['message' => 'It is the kitchen.'])->assertSessionHasNoErrors();
+        $this->assertSame('revision_requested', $repair->fresh()->status);
+
+        $prior = $first->fresh()->toArray();
+        $this->actingAs($admin)->get(route('admin.estimate-review', $repair))->assertSee('Analyze revision with AI');
+        $this->post($retry, ['analysis_run' => 1])->assertSessionHas('status');
+        $this->post($retry, ['analysis_run' => 1])->assertSessionHas('error');
+        $this->assertSame('ai_pending', $repair->fresh()->status);
+        $job = new AnalyzeRepairRequest($repair->id, 2);
+        $job->handle(app(EstimateAiProvider::class), app(DraftPricing::class));
+        Http::assertSent(function ($request) {
+            $evidence = json_decode($request['contents'][0]['parts'][0]['text'], true);
+            return ($evidence['revision_request'] ?? null) === 'Review the affected area.'
+                && in_array('It is the kitchen.', $evidence['follow_up'], true);
+        });
+        $this->assertSame('revision_requested', $repair->fresh()->status);
+        $this->assertSame($prior, $first->fresh()->toArray());
+        $draft = $repair->draft()->sole();
+        $rows = $draft->lines->map(fn ($line) => $line->pricing_kind === 'custom' ? $row : [
+            'line_id' => $line->id, 'exclude' => true, 'exclusion_reason' => 'outside_scope',
+        ])->all();
+        $this->patch(route('admin.repair-requests.save', $repair), $this->reviewData($draft->review_version, $rows))->assertSessionHasNoErrors();
+        $this->post($releaseRoute, ['review_version' => $draft->fresh()->review_version])->assertSessionHasNoErrors();
+        $new = $repair->fresh()->currentRelease;
+        $this->assertSame(2, $new->version);
+        $this->actingAs($owner)->postJson($decision, [
+            'release_id' => $first->id, 'decision' => 'approve', 'signature' => 'Sample Customer', 'acceptance' => '1',
+        ])->assertUnprocessable();
+        $this->post($decision, [
+            'release_id' => $new->id, 'decision' => 'approve', 'signature' => 'Sample Customer', 'acceptance' => '1',
+        ])->assertSessionHasNoErrors();
+        $this->actingAs($admin)->post($retry, ['analysis_run' => 2])->assertSessionHas('error');
+        $this->assertSame($prior, $first->fresh()->toArray());
+        $this->assertDatabaseCount('projects', 1);
+    }
+
+    public function test_updating_request_nte_preserves_the_verdict_in_a_released_estimate(): void
+    {
+        [$admin, $repair] = $this->unmatchedDraft();
+        $row = $this->customRow($repair->draft->lines->sole()->id);
+        $this->actingAs($admin)->patch(route('admin.repair-requests.save', $repair), $this->reviewData(0, [$row]))->assertSessionHasNoErrors();
+        $this->post(route('admin.repair-requests.release', $repair), ['review_version' => 1])->assertSessionHasNoErrors();
+        $release = $repair->releases()->sole();
+        $snapshot = $release->snapshot;
+        $this->assertSame('15.00', $snapshot['nte']);
+        $this->assertTrue($snapshot['over_nte']);
+        $nte = route('admin.repair-requests.nte', $repair);
+        $this->patch($nte, ['nte' => '100', 'expected_nte' => '15.00'])->assertSessionHasNoErrors();
+        $this->patchJson($nte, ['nte' => '50', 'expected_nte' => '15.00'])->assertUnprocessable();
+        $this->assertSame('100.00', $repair->fresh()->nte);
+        $this->assertSame($snapshot, $release->fresh()->snapshot);
+        $audit = $repair->events()->where('action', 'nte_updated')->sole()->details;
+        $this->assertSame('15.00', $audit['before']);
+        $this->assertSame('100.00', $audit['after']);
+        $this->assertSame(1, $audit['latest_release_version']);
+        $this->get(route('admin.estimate-review', $repair))->assertSee('Over released NTE of $15.00')->assertSee('value="100.00"', false);
+    }
+
+    public function test_a_second_worker_cannot_start_gemini_while_the_first_worker_is_in_the_provider_call(): void
+    {
+        $this->actingAs(User::factory()->create())->postJson(route('repair-requests.store'), $this->payload())->assertCreated();
+        $repair = RepairRequest::sole();
+        $second = (new AnalyzeRepairRequest($repair->id, 1))->withFakeQueueInteractions();
+        $enteredProvider = false;
+        Http::fake(function () use ($second, &$enteredProvider) {
+            $this->assertFalse($enteredProvider, 'Two workers entered the provider call.');
+            $enteredProvider = true;
+            $second->handle(app(EstimateAiProvider::class), app(DraftPricing::class));
+
+            return Http::response($this->analysisResponse());
+        });
+        (new AnalyzeRepairRequest($repair->id, 1))->handle(app(EstimateAiProvider::class), app(DraftPricing::class));
+        Http::assertSentCount(1);
+        $this->assertSame('succeeded', $repair->attempts()->sole()->outcome);
+        $this->assertDatabaseCount('repair_drafts', 1);
+    }
+
+    private function unmatchedDraft(): array
+    {
+        $admin = $this->importLibrary();
+        $this->actingAs(User::factory()->create())->postJson(route('repair-requests.store'), $this->payload())->assertCreated();
+        $repair = RepairRequest::sole();
+        $this->fakeAnalysis();
+        (new AnalyzeRepairRequest($repair->id, 1))->withFakeQueueInteractions()->handle(app(EstimateAiProvider::class), app(DraftPricing::class));
+
+        return [$admin, $repair];
+    }
+
+    private function reviewData(int $version, array $lines): array
+    {
+        return [
+            'review_version' => $version, 'complaint' => 'Sample complaint', 'cause' => 'Private draft cause',
+            'correction' => 'Sample repair', 'complications' => 'Sample complications',
+            'review_note' => 'Confirmed the repair scope.', 'lines' => $lines,
+        ];
+    }
+
+    private function customRow(?int $lineId = null): array
+    {
+        return [
+            'line_id' => $lineId, 'pricing_kind' => 'custom', 'description' => 'Specialized ceiling repair',
+            'unit' => 'hour', 'scope' => 'Kitchen ceiling', 'quantity' => '1.25', 'rate' => '30.124',
+        ];
+    }
+
+    private function fakeAnalysis(): void
+    {
+        Http::fake(['generativelanguage.googleapis.com/*' => Http::response($this->analysisResponse())]);
+    }
+
+    private function analysisResponse(): array
+    {
+        return ['candidates' => [['content' => ['parts' => [['text' => json_encode($this->sampleAnalysis([]))]]]]]];
     }
 
     private function payload(?string $key = null): array

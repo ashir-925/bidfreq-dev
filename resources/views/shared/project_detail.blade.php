@@ -53,6 +53,17 @@
 @if ($staff && $line['override_reason'])<p class="text-muted">Original Library rate {{ \App\Services\Estimates\EstimateDisplay::currency($line['library_rate']) }} · {{ $line['override_reason'] }}</p>@endif
 </td><td>{{ \App\Services\Estimates\EstimateDisplay::quantity($line['quantity']) }} {{ $line['unit'] }}</td><td class="num">{{ \App\Services\Estimates\EstimateDisplay::currency($line['rate']) }}</td><td class="num">{{ \App\Services\Estimates\EstimateDisplay::currency($line['line_total']) }}</td></tr>@endforeach
 </tbody></table></div>
+@if ($order->status === 'approved' && isset($financial['sources']['order:'.$order->id]))
+    @php($billing = $financial['sources']['order:'.$order->id])
+    <div class="sec__body">
+        <div class="status-row"><span>Approved amount</span><strong>{{ \App\Services\Estimates\EstimateDisplay::currency($billing['approved']) }}</strong></div>
+        <div class="status-row"><span>Invoiced</span><strong>{{ \App\Services\Estimates\EstimateDisplay::currency($billing['issued']) }}</strong></div>
+        <div class="status-row"><span>Approved work not yet invoiced</span><strong>{{ \App\Services\Estimates\EstimateDisplay::currency($billing['uninvoiced']) }}</strong></div>
+        @if ($staff && $billing['available'] !== $billing['uninvoiced'])
+            <div class="status-row"><span>Available to allocate</span><strong>{{ \App\Services\Estimates\EstimateDisplay::currency($billing['available']) }}</strong></div>
+        @endif
+    </div>
+@endif
 @if ($open && $staff && in_array($order->status, ['draft', 'pending'], true))
 <div class="sec__body">
 @if ($order->status === 'draft')<details><summary class="btn btn--secondary btn--sm">Edit draft</summary>@include('admin.pages.project_order_form', ['order' => $order])</details>@endif
@@ -91,9 +102,6 @@
 </div></section>
 @endif
 <section class="sec"><div class="sec__head"><h2 class="sec__title">Project overview</h2></div><div class="sec__body">
-@foreach (['Original estimate' => $original, 'Approved Change Orders' => $extras, 'Combined total' => $combined] as $label => $amount)
-<div class="status-row"><span class="status-row__label">{{ $label }}</span><strong class="status-row__value">{{ \App\Services\Estimates\EstimateDisplay::currency($amount) }}</strong></div>
-@endforeach
 <p class="mt-4">Start: {{ $project->start_date?->format('M j, Y') ?? 'Not scheduled' }}</p>
 <p>Target completion: {{ $project->estimated_completion_date?->format('M j, Y') ?? 'Not scheduled' }}</p>
 @if ($project->walkthrough_date)<p>Walkthrough: {{ $project->walkthrough_date->format('M j, Y') }} · {{ Str::headline($project->walkthrough_status) }}</p>@endif

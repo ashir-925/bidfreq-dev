@@ -66,7 +66,7 @@
                                 <div class="table-scroll"><table class="line-items">
                                     <thead><tr><th scope="col">Description</th><th scope="col">Qty / unit</th><th scope="col" class="num">Unit rate</th><th scope="col" class="num">Total</th></tr></thead>
                                     <tbody>@foreach ($release->snapshot['lines'] as $line)
-                                        <tr><td class="desc"><strong>{{ $line['name'] }}</strong></td>
+                                        <tr><td class="desc"><strong>{{ $line['name'] }}</strong>@if (!empty($line['scope']))<span>{{ $line['scope'] }}</span>@endif</td>
                                             <td><span class="qty-cell"><strong>{{ \App\Services\Estimates\EstimateDisplay::quantity($line['quantity']) }}</strong><span>{{ $line['unit'] }}</span></span></td>
                                             <td class="num">{{ \App\Services\Estimates\EstimateDisplay::currency($line['rate']) }}</td>
                                             <td class="num">{{ \App\Services\Estimates\EstimateDisplay::currency($line['line_total']) }}</td></tr>

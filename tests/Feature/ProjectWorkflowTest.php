@@ -137,6 +137,7 @@ class ProjectWorkflowTest extends TestCase
         $this->actingAs($admin);
         $this->post(route('admin.projects.invoice', $project), [
             'reference' => (string) Str::uuid(), 'invoice_type' => 'final', 'due_date' => today()->subDay()->toDateString(), 'status' => 'sent',
+            'allocations' => ['estimate' => '65.00'],
         ])->assertRedirect()->assertSessionHasNoErrors();
         $invoice = $project->invoices()->where('invoice_type', 'final')->sole();
         $this->assertSame('65.00', $invoice->total);
@@ -183,13 +184,17 @@ class ProjectWorkflowTest extends TestCase
         $this->assertTrue($invoice->fresh()->overdue());
 
         $record = route('admin.projects.payment', [$project, $invoice]);
-        $data = ['reference' => (string) Str::uuid(), 'status' => 'refunded', 'received_on' => today()->toDateString(), 'method' => 'External card refund'];
+        $data = [
+            'reference' => (string) Str::uuid(), 'status' => 'refunded', 'received_on' => today()->toDateString(),
+            'method' => 'External card refund', 'external_reference' => 'REF-ORIGINAL', 'refund_reason' => 'Partial correction',
+        ];
         $this->actingAs($admin)->postJson($record, $data + ['amount' => '30.00'])->assertUnprocessable();
         $this->post($record, $data + ['amount' => '5.00'])->assertRedirect()->assertSessionHasNoErrors();
         $this->post($record, $data + ['amount' => '5.00'])->assertRedirect()->assertSessionHasNoErrors();
         $refund = $invoice->payments()->where('status', 'refunded')->sole();
         $this->patch(route('admin.projects.refund', [$project, $invoice, $refund]), [
             'received_on' => today()->toDateString(), 'method' => 'External card refund', 'external_reference' => 'EXTERNAL-REFUND',
+            'refund_reason' => 'Corrected refund reference',
         ])->assertRedirect()->assertSessionHasNoErrors();
         $this->assertSame('45.00', (string) $invoice->fresh()->balance());
         $this->assertSame('EXTERNAL-REFUND', $refund->fresh()->external_reference);

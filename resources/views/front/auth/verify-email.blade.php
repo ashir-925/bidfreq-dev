@@ -5,7 +5,7 @@
 @section('content')
 <div class="auth-form">
     <header class="auth-form__head">
-        <h2 class="auth-form__title">Verify your email</h2>{{ env('MAIL_USERNAME') }}
+        <h2 class="auth-form__title">Verify your email</h2>
         <p class="auth-form__sub">Open the verification link sent to {{ auth()->user()->email }} to continue.</p>
     </header>
     @include('shared.flash')

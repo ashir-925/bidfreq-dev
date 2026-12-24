@@ -11,6 +11,7 @@
                 </div>
             @endforeach
         </div>
+        <p class="text-muted">You can save the assessment first, then add Library tasks or custom items in the review.</p>
         <div id="manual-lines"></div>
         <template id="manual-line-template">
             <fieldset class="form-row">

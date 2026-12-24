@@ -18,7 +18,11 @@
         <div>@include('admin.library.flags', ['task' => $task])</div>
     </div>
     <div class="card__body">
-        <p>Evergreen reference range (USD) · Low {{ $fields['evergreen_low'] }} · Typical {{ $fields['evergreen_typical'] }} · High {{ $fields['evergreen_high'] }}</p>
+        @if ($fields['evergreen_low'] === null)
+            <p>No Evergreen reference range was supplied for this Admin-published task.</p>
+        @else
+            <p>Evergreen reference range (USD) · Low {{ $fields['evergreen_low'] }} · Typical {{ $fields['evergreen_typical'] }} · High {{ $fields['evergreen_high'] }}</p>
+        @endif
         <p class="text-muted">Historical prices, labor hours, and market labor costs are reference figures.</p>
         @if ($task->pricing_mode === 'quote_by_scope')
             <p class="alert alert--info">Quote by scope. This task has no fixed rate.

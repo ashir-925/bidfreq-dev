@@ -34,9 +34,24 @@
 .project-detail-page .select { max-width: 100%; }
 .project-detail-page [data-stripe-card] { height: auto; min-height: 40px; }
 .project-detail-page [data-payment-feedback] { margin-top: var(--s-2); }
+.billing-summary, .billing-invoice, .billing-create { margin-block-end: var(--s-4); }
+.billing-summary .trade-group__head, .billing-invoice .trade-group__head { flex-wrap: wrap; gap: var(--s-2); }
+.billing-figures { margin: 0; }
+.billing-figures dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; font-weight: var(--fw-semibold); }
+.billing-summary__note { padding: var(--s-3) var(--s-4); margin: 0; color: var(--text-muted); border-top: 1px solid var(--border); font-size: var(--fs-sm); }
+.billing-form { display: grid; gap: var(--s-3); justify-items: start; }
+.billing-form > .label, .billing-form > .form-row, .billing-allocations { width: 100%; }
+.billing-form .billing-date { max-width: 16rem; }
+.billing-allocations { border: 1px solid var(--border); border-radius: var(--r-md); padding: var(--s-3); }
+.billing-allocation { display: grid; grid-template-columns: minmax(0, 1fr) minmax(6rem, 10rem); align-items: center; gap: var(--s-2); margin-block-start: var(--s-3); }
+.billing-allocation small { display: block; color: var(--text-muted); font-weight: normal; }
+.billing-allocation .input { min-width: 0; }
+.billing-actions { display: flex; flex-wrap: wrap; gap: var(--s-2); align-items: start; }
+.billing-refund[open] { flex-basis: 100%; min-width: 0; }
 @media (max-width: 600px) {
     .project-detail-page .form-row { display: grid; grid-template-columns: minmax(0, 1fr); }
     .project-detail-page .sec__head { flex-wrap: wrap; }
+    .billing-allocation { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* Approved-project header banner */

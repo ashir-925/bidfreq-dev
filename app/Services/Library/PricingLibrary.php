@@ -6,9 +6,11 @@ use App\Models\LibraryImportPreview;
 use App\Models\LibraryTask;
 use App\Models\LibraryTaskChange;
 use App\Models\LibraryVersion;
+use App\Models\RepairDraftLine;
 use App\Models\User;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use RuntimeException;
@@ -114,6 +116,34 @@ class PricingLibrary
             $this->saveChange($current->fill($data), $version, $before, $after);
 
             return true;
+        }, 3);
+    }
+
+    public function publishEstimateTask(RepairDraftLine $line, User $staff): LibraryTask
+    {
+        Gate::forUser($staff)->authorize('manage', LibraryTask::class);
+
+        return DB::transaction(function () use ($line, $staff) {
+            $date = today()->toDateString();
+            $data = $this->format->normalize([
+                'task_id' => 'BF-C-'.strtoupper((string) Str::ulid()),
+                'task_name' => $line->name,
+                'unit' => $line->unit,
+                'times_seen_scopes' => 0,
+                'bidfreq_standard_rate' => $line->rate,
+                'hours_basis' => 'No reference hours supplied',
+                'source' => 'Admin custom estimate pricing',
+                'effective_date' => $date,
+                'version' => 'Admin',
+                'last_updated' => $date,
+            ]);
+            $version = LibraryVersion::create([
+                'user_id' => $staff->id, 'action' => 'custom_publish', 'summary' => ['new' => 1],
+            ]);
+            $task = new LibraryTask($data);
+            $this->saveChange($task, $version, null, $this->format->normalizedRow($data));
+
+            return $task;
         }, 3);
     }
 

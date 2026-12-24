@@ -54,15 +54,21 @@ Route::prefix('admin')->name('admin.')->group(function () {
         });
         Route::get('/estimates', [StaffRepairRequestController::class, 'index'])->name('estimates');
         Route::get('/estimates/review/{repair?}', [StaffRepairRequestController::class, 'show'])->whereUuid('repair')->name('estimate-review');
-        Route::patch('/request-inbox/{repair}/review', [StaffRepairRequestController::class, 'save'])->whereUuid('repair')->name('repair-requests.save');
-        Route::post('/request-inbox/{repair}/release', [StaffRepairRequestController::class, 'release'])->whereUuid('repair')->name('repair-requests.release');
+        Route::patch('/request-inbox/{repair}/review', [StaffRepairRequestController::class, 'save'])->whereUuid('repair')->middleware('throttle:30,1')->name('repair-requests.save');
+        Route::match(['post', 'patch'], '/request-inbox/{repair}/release', [StaffRepairRequestController::class, 'release'])->whereUuid('repair')->middleware('throttle:20,1')->name('repair-requests.release');
+        Route::post('/request-inbox/{repair}/review/lines/{line}/publish', [StaffRepairRequestController::class, 'publish'])
+            ->whereUuid('repair')->whereNumber('line')->middleware('throttle:20,1')->name('repair-requests.lines.publish');
+        Route::post('/request-inbox/{repair}/review/lines/{line}/restore', [StaffRepairRequestController::class, 'restoreLine'])
+            ->whereUuid('repair')->whereNumber('line')->middleware('throttle:20,1')->name('repair-requests.lines.restore');
         Route::get('/request-inbox', [StaffRepairRequestController::class, 'index'])->name('repair-requests.index');
         Route::get('/request-inbox/{repair}', [StaffRepairRequestController::class, 'show'])->whereUuid('repair')->name('repair-requests.show');
         Route::patch('/request-inbox/{repair}/nte', [StaffRepairRequestController::class, 'nte'])->whereUuid('repair')->name('repair-requests.nte');
+        Route::patch('/request-inbox/{repair}/measurements', [StaffRepairRequestController::class, 'measurements'])
+            ->whereUuid('repair')->middleware('throttle:20,1')->name('repair-requests.measurements');
         Route::post('/request-inbox/{repair}/disposition', [StaffRepairRequestController::class, 'disposition'])->whereUuid('repair')->name('repair-requests.disposition');
         Route::get('/request-inbox/{repair}/files/{file}/image', [RepairRequestController::class, 'image'])->whereUuid('repair')->name('repair-requests.image');
         Route::post('/request-inbox/{repair}/manual', [StaffRepairRequestController::class, 'manual'])->whereUuid('repair')->name('repair-requests.manual');
-        Route::post('/request-inbox/{repair}/retry', [StaffRepairRequestController::class, 'retry'])->whereUuid('repair')->name('repair-requests.retry');
+        Route::post('/request-inbox/{repair}/retry', [StaffRepairRequestController::class, 'retry'])->whereUuid('repair')->middleware('throttle:10,1')->name('repair-requests.retry');
         Route::get('/request-inbox/{repair}/files/{file}', [RepairRequestController::class, 'download'])->whereUuid('repair')->name('repair-requests.download');
         Route::get('/users', [AdminUserController::class, 'index'])->name('users.index');
         Route::get('/users/{user}', [AdminUserController::class, 'show'])->name('users.show');

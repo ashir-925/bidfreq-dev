@@ -2,39 +2,41 @@
 
 namespace App\Models;
 
+use App\Services\ProjectFinance;
 use Brick\Math\BigDecimal;
 use Illuminate\Database\Eloquent\Model;
 
 class ProjectInvoice extends Model
 {
     protected $guarded = [];
-    protected $casts = ['lines' => 'array', 'due_date' => 'date', 'total' => 'decimal:2'];
+    protected $casts = ['lines' => 'array', 'due_date' => 'date', 'total' => 'decimal:2', 'issued_at' => 'datetime', 'revision' => 'integer'];
 
     public function project() { return $this->belongsTo(Project::class); }
     public function payments() { return $this->hasMany(ProjectPayment::class)->latest('id'); }
 
     public function netPaid(): BigDecimal
     {
-        return $this->payments->reduce(fn (BigDecimal $net, ProjectPayment $payment) => match ($payment->status) {
-            'completed' => $net->plus($payment->amount),
-            'refunded' => $net->minus($payment->amount),
-            default => $net,
-        }, BigDecimal::zero()->toScale(2));
+        return ProjectFinance::netPaid($this->payments);
     }
 
-    public function balance(): BigDecimal { return BigDecimal::of($this->total)->minus($this->netPaid()); }
-
-    public function paymentStatus(): string
+    public function balance(?BigDecimal $netPaid = null): BigDecimal
     {
+        return ProjectFinance::money($this->total)->minus($netPaid ?? $this->netPaid());
+    }
+
+    public function paymentStatus(?BigDecimal $netPaid = null): string
+    {
+        $netPaid ??= $this->netPaid();
+
         return match (true) {
-            $this->netPaid()->isZero() => 'Unpaid',
-            $this->balance()->isPositive() => 'Partially paid',
+            $netPaid->isZero() => 'Unpaid',
+            $this->balance($netPaid)->isPositive() => 'Partially paid',
             default => 'Paid',
         };
     }
 
-    public function overdue(): bool
+    public function overdue(?BigDecimal $netPaid = null): bool
     {
-        return $this->status === 'sent' && $this->due_date->lt(today()) && $this->balance()->isPositive();
+        return $this->status === 'sent' && $this->due_date->lt(today()) && $this->balance($netPaid)->isPositive();
     }
 }

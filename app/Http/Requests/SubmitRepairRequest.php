@@ -31,21 +31,13 @@ class SubmitRepairRequest extends FormRequest
             'city' => ['required', 'string', 'max:150'],
             'state' => ['required', 'regex:/^[A-Z]{2}$/D'],
             'zip' => ['required', 'regex:/^\d{5}(?:-\d{4})?$/D'],
-            'home_sqft' => ['required', 'regex:/^\d{1,10}(?:\.\d{1,2})?$/D', 'numeric', 'gt:0'],
-            'stories' => ['required', 'integer', 'min:1', 'max:255'],
+            ...self::measurementRules(),
             'nte' => ['nullable', 'regex:/^\d{1,12}(?:\.\d{1,2})?$/D'],
             'priority' => ['required', Rule::in(RepairRequest::PRIORITIES)],
             'descriptions' => ['required', 'list', 'array', 'min:1', 'max:9'],
             'descriptions.*' => ['required', 'array:trade,description'],
             'descriptions.*.trade' => ['required', 'distinct', Rule::in(RepairRequest::TRADES)],
             'descriptions.*.description' => ['required', 'string', 'max:2000'],
-            'dimensions' => ['nullable', 'list', 'array', 'max:20'],
-            'dimensions.*' => ['array:label,length,width,height,area'],
-            'dimensions.*.label' => ['required', 'string', 'max:100'],
-            'dimensions.*.length' => ['nullable', 'numeric', 'gt:0', 'max:1000000'],
-            'dimensions.*.width' => ['nullable', 'numeric', 'gt:0', 'max:1000000'],
-            'dimensions.*.height' => ['nullable', 'numeric', 'gt:0', 'max:1000000'],
-            'dimensions.*.area' => ['nullable', 'numeric', 'gt:0', 'max:100000000'],
             'photos' => ['required', 'list', 'array', 'min:2', 'max:14'],
             'photos.*' => ['required', 'file', 'image', 'mimetypes:'.implode(',', RepairRequest::PHOTO_MIMES), 'max:5120'],
             'photo_trades' => ['nullable', 'list', 'array', 'max:14'],
@@ -72,13 +64,32 @@ class SubmitRepairRequest extends FormRequest
                 $validator->errors()->add('photos', 'Photos and supporting files can total up to 12 MB.');
             }
 
-            $dimensions = $this->input('dimensions', []);
-            foreach (is_array($dimensions) ? $dimensions : [] as $i => $area) {
-                if (is_array($area) && blank($area['area'] ?? null) && (blank($area['length'] ?? null) || blank($area['width'] ?? null))) {
-                    $validator->errors()->add("dimensions.{$i}.area", 'Enter an area or both length and width.');
-                }
+        }, self::validateDimensions(...)];
+    }
+
+    public static function measurementRules(): array
+    {
+        return [
+            'home_sqft' => ['required', 'regex:/^\d{1,10}(?:\.\d{1,2})?$/D', 'numeric', 'gt:0'],
+            'stories' => ['required', 'integer', 'min:1', 'max:255'],
+            'dimensions' => ['nullable', 'list', 'array', 'max:20'],
+            'dimensions.*' => ['array:label,length,width,height,area'],
+            'dimensions.*.label' => ['required', 'string', 'max:100'],
+            'dimensions.*.length' => ['nullable', 'numeric', 'gt:0', 'max:1000000'],
+            'dimensions.*.width' => ['nullable', 'numeric', 'gt:0', 'max:1000000'],
+            'dimensions.*.height' => ['nullable', 'numeric', 'gt:0', 'max:1000000'],
+            'dimensions.*.area' => ['nullable', 'numeric', 'gt:0', 'max:100000000'],
+        ];
+    }
+
+    public static function validateDimensions(Validator $validator): void
+    {
+        $dimensions = $validator->getData()['dimensions'] ?? [];
+        foreach (is_array($dimensions) ? $dimensions : [] as $i => $area) {
+            if (is_array($area) && blank($area['area'] ?? null) && (blank($area['length'] ?? null) || blank($area['width'] ?? null))) {
+                $validator->errors()->add("dimensions.{$i}.area", 'Enter an area or both length and width.');
             }
-        }];
+        }
     }
 
     public function messages(): array

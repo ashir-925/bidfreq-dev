@@ -17,7 +17,8 @@
         @php($supportingDocuments = $repair->files->where('kind', 'document'))
         @php($linkedEvidence = session()->hasOldInput('review_version') ? old('evidence_links', []) : ($draft->analysis['evidence_links'] ?? []))
         @php($attachmentNumbers = $repair->files->values()->mapWithKeys(fn ($file, $index) => [$file->id => $index + 1]))
-        @php($editable = $draft && in_array($repair->status, ['draft', 'under_review', 'revision_requested'], true))
+        @php($editable = $draft && in_array($repair->status, \App\Services\Estimates\EstimateReview::EDITABLE, true))
+        @php($oldRows = collect(old('lines', []))->filter(fn ($row) => is_array($row)))
         <div class="review-grid">
             <div class="review-main">
                 <section class="rev-header">
@@ -45,15 +46,19 @@
                 @if ($repair->status === 'revision_requested')
                     <p class="alert alert--warning">Customer revision requested: {{ $repair->currentRelease?->customer_comment }}</p>
                 @endif
-                @if (in_array($repair->status, ['ai_failed', 'under_review'], true))
+                @if ($aiCredentialRejected && in_array($repair->status, ['ai_failed', 'ai_retrying'], true))
+                    <p class="alert alert--warning">Gemini rejected the configured API credential. Update GEMINI_API_KEY, restart the queue worker, then retry this estimate.</p>
+                @endif
+                @if ($analysisStalled || ($aiCredentialRejected && $repair->status === 'ai_retrying') || in_array($repair->status, ['ai_failed', 'under_review', 'revision_requested'], true))
                     <form method="POST" action="{{ route('admin.repair-requests.retry', $repair) }}" class="mt-4">
                         @csrf
-                        <button class="btn btn--primary" type="submit" data-loading-text="Queueing analysis…">Retry AI</button>
+                        <input type="hidden" name="analysis_run" value="{{ $repair->ai_run }}">
+                        <button class="btn btn--primary" type="submit" data-loading-text="Queueing analysis…">{{ $repair->status === 'revision_requested' ? 'Analyze revision with AI' : 'Retry AI' }}</button>
                     </form>
-                    @if (! $draft) @include('admin.pages.repair_manual_draft') @endif
+                    @if (! $draft && in_array($repair->status, ['ai_failed', 'under_review'], true)) @include('admin.pages.repair_manual_draft') @endif
                 @endif
                 @if ($repair->status === 'needs_info' || $repair->status === 'declined')
-                    <p class="alert alert--info">{{ $repair->events->firstWhere('action', $repair->status)?->details['message'] ?? '' }}</p>
+                    <p class="alert alert--info">{{ $dispositionMessage }}</p>
                 @endif
                 @if ($draft)
                     <section class="sec">
@@ -70,6 +75,7 @@
                                 <form method="POST" action="{{ route('admin.repair-requests.save', $repair) }}" id="estimate-review-form">
                                 @csrf
                                 @method('PATCH')
+                                <input type="hidden" name="review_form" value="1">
                                 <input type="hidden" name="review_version" value="{{ is_scalar(old('review_version')) ? old('review_version') : $draft->review_version }}">
                             @endif
 
@@ -85,10 +91,12 @@
                                 <thead><tr><th>Description</th><th>Qty / unit</th><th class="num">Unit rate</th><th class="num">Total</th><th>Line actions</th></tr></thead>
                                 <tbody id="review-lines">
                                     @foreach ($draft->lines as $i => $line)
+                                        @php($snapshot = $librarySnapshots->get($line->task_id.':'.$line->library_version_id))
                                         <tr @class(['line-item-edited' => $line->override_reason || old("lines.$i.exclude")])>
                                             <td class="desc">
                                                 <strong>{{ $line->name }}</strong>
-                                                @if ($line->task_id)<span>{{ $line->task_id }}</span>@endif
+                                                @if ($line->task_id)<span>{{ $line->task_id }}</span>@else<span>{{ $line->pricing_kind === 'custom' ? 'Custom estimate item' : 'Needs a pricing decision' }}</span>@endif
+                                                @if ($line->scope)<span>{{ $line->scope }}</span>@endif
                                                 @foreach ($line->flags ?? [] as $flag)
                                                     @php([$message, $target] = \App\Services\Estimates\EstimateDisplay::reviewFlag($flag))
                                                     <div class="flag flag--warning review-line-flag"><span class="flag__body">{{ $message }}</span>@if ($editable)<button type="button" class="btn btn--ghost btn--sm" data-resolve-line="{{ $target }}">Resolve</button>@endif</div>
@@ -106,34 +114,21 @@
                                         </tr>
                                         <tr class="review-line-details" id="line-{{ $i }}-details" @unless ($errors->has("lines.$i.*")) hidden @endunless>
                                             <td colspan="5">
-                                                <div class="review-line-fields">
+                                                <div class="review-line-fields" @if($editable) data-review-line-fields data-default-description="{{ $line->task_id === null ? $line->name : '' }}" @endif>
                                                     @if ($editable)
-                                                        <input type="hidden" name="lines[{{ $i }}][line_id]" value="{{ $line->id }}">
-                                                        <div class="form-group"><label class="label" for="line-{{ $i }}-task_id">Pricing Library task</label>
-                                                            <input id="line-{{ $i }}-task_id" type="hidden" aria-label="Library task for line {{ $i + 1 }}" name="lines[{{ $i }}][task_id]" value="{{ is_scalar(old("lines.$i.task_id", $line->task_id)) ? old("lines.$i.task_id", $line->task_id) : '' }}">
-                                                            @include('shared.auth-field-error', ['name' => "lines.$i.task_id"])
-                                                        </div>
-                                                        <div class="form-group"><label class="label" for="line-{{ $i }}-quantity">Quantity</label>
-                                                        <input id="line-{{ $i }}-quantity" class="input" name="lines[{{ $i }}][quantity]" aria-label="Quantity for line {{ $i + 1 }}" inputmode="decimal" value="{{ is_scalar(old("lines.$i.quantity", $line->quantity === null ? '' : \App\Services\Estimates\EstimateDisplay::quantity($line->quantity))) ? old("lines.$i.quantity", $line->quantity === null ? '' : \App\Services\Estimates\EstimateDisplay::quantity($line->quantity)) : '' }}">
-                                                        @include('shared.auth-field-error', ['name' => "lines.$i.quantity"])</div>
-                                                        <div class="form-group"><label class="label" for="line-{{ $i }}-rate">Admin rate (USD)</label>
-                                                        <input id="line-{{ $i }}-rate" class="input" name="lines[{{ $i }}][rate]" aria-label="Admin rate for line {{ $i + 1 }}" inputmode="decimal" value="{{ is_scalar(old("lines.$i.rate", $line->override_reason && $line->rate !== null ? \App\Services\Estimates\EstimateDisplay::quantity($line->rate) : null)) ? old("lines.$i.rate", $line->override_reason && $line->rate !== null ? \App\Services\Estimates\EstimateDisplay::quantity($line->rate) : null) : '' }}">
-                                                        @include('shared.auth-field-error', ['name' => "lines.$i.rate"])</div>
-                                                        <div class="form-group"><label class="label" for="line-{{ $i }}-override_reason">Rate override reason</label>
-                                                        <input id="line-{{ $i }}-override_reason" class="input" name="lines[{{ $i }}][override_reason]" aria-label="Override reason for line {{ $i + 1 }}" maxlength="1000" value="{{ is_string(old("lines.$i.override_reason", $line->override_reason)) ? old("lines.$i.override_reason", $line->override_reason) : '' }}">
-                                                        @include('shared.auth-field-error', ['name' => "lines.$i.override_reason"])</div>
-                                                        <p class="text-muted review-line-help">Leave Admin rate blank to use the Library rate. Enter an Admin rate for a quote-by-scope task. Give a reason when replacing a Library rate.</p>
-                                                        <div class="review-line-checks">
-                                                            <label class="review-check"><input type="checkbox" name="lines[{{ $i }}][confirmed]" value="1" @checked(old("lines.$i.confirmed"))> Confirm Library unit and quantity</label>
-                                                            <label class="review-check"><input type="checkbox" name="lines[{{ $i }}][exclude]" value="1" @checked(old("lines.$i.exclude"))> Exclude from this estimate</label>
-                                                        </div>
+                                                        @include('admin.pages.partials.estimate_line_fields', ['row' => $oldRows->get($i, []), 'line' => $line, 'i' => $i, 'snapshotRate' => $snapshot?->after['bidfreq_standard_rate']])
                                                     @endif
                                                     <div class="review-line-help">
+                                                        @if ($line->published_task_id)
+                                                            <p>Published separately as <a href="{{ route('admin.library.show', $line->published_task_id) }}">{{ $line->published_task_id }}</a>.</p>
+                                                        @elseif ($line->pricing_kind === 'custom' && $line->line_total !== null)
+                                                            <button type="submit" class="btn btn--secondary btn--sm" form="publish-line-{{ $line->id }}" data-loading-text="Publishing task…">{{ $line->publish_requested ? 'Retry Library publishing' : 'Publish saved item to Library' }}</button>
+                                                            @include('shared.auth-field-error', ['name' => 'publish'])
+                                                        @endif
                                                         @if ($line->original_rate !== null)<p>Original Library rate {{ \App\Services\Estimates\EstimateDisplay::currency($line->original_rate) }} · {{ $line->override_reason }}</p>@endif
                                                         @if ($line->library_version_id)
-                                                    @php($snapshot = $librarySnapshots->get($line->task_id.':'.$line->library_version_id))
                                                     @php($dataVersion = $snapshot?->after['version'] ?? ($line->task?->library_version_id === $line->library_version_id ? $line->task?->version : null))
-                                                    <div class="text-muted">Data {{ $dataVersion ?: 'version unavailable' }} · Library {{ $snapshot?->version?->action === 'edit' ? 'revision' : 'import' }} #{{ $line->library_version_id }} · {{ $line->priced_on ?? ($line->rate === null ? 'Unpriced' : 'Pricing date unavailable') }} · {{ $line->source === 'ai' ? 'AI' : ucfirst($line->source) }}</div>
+                                                    <div class="text-muted">Data {{ $dataVersion ?: 'version unavailable' }} · Library {{ match($snapshot?->version?->action) { 'edit' => 'revision', 'custom_publish' => 'publication', default => 'import' } }} #{{ $line->library_version_id }} · {{ $line->priced_on ?? ($line->rate === null ? 'Unpriced' : 'Pricing date unavailable') }} · {{ $line->source === 'ai' ? 'AI' : ucfirst($line->source) }}</div>
                                                 @endif
                                                 @if ($line->task)<div class="text-muted">Reference range {{ \App\Services\Estimates\EstimateDisplay::currency($line->task->evergreen_low) }} / {{ \App\Services\Estimates\EstimateDisplay::currency($line->task->evergreen_typical) }} / {{ \App\Services\Estimates\EstimateDisplay::currency($line->task->evergreen_high) }} · seen {{ $line->task->times_seen_scopes }}
                                                     @if ($line->task->times_seen_scopes === 1) · Provisional @endif
@@ -145,6 +140,15 @@
                                             </td>
                                         </tr>
                                     @endforeach
+                                    @if ($editable)
+                                        @foreach ($oldRows->filter(fn ($row) => empty($row['line_id'])) as $oldIndex => $oldRow)
+                                            <tr class="review-line-details" data-added-line>
+                                                <td colspan="5"><div class="review-line-fields" data-review-line-fields>
+                                                    @include('admin.pages.partials.estimate_line_fields', ['row' => $oldRow, 'line' => null, 'i' => $oldIndex])
+                                                </div></td>
+                                            </tr>
+                                        @endforeach
+                                    @endif
                                 </tbody>
                             </table></div></div>
                             @if ($editable)
@@ -154,15 +158,15 @@
                                         <button type="button" data-task-id="{{ $task->task_id }}" data-task-name="{{ $task->task_name }}">{{ $task->task_id }} · {{ $taskLabel }}</button>
                                     @endforeach
                                 </template>
-                                <template id="review-line-template"><tr>
-                                    <td colspan="5"><div class="review-line-fields"><div class="form-group"><span class="label">Pricing Library task</span><input type="hidden" aria-label="Pricing Library task" data-review-field="task_id"></div>
-                                    <label class="form-group"><span class="label">Quantity</span><input class="input" inputmode="decimal" aria-label="Quantity" data-review-field="quantity"></label>
-                                    <label class="form-group"><span class="label">Admin rate (USD)</span><input class="input" inputmode="decimal" aria-label="Admin rate" data-review-field="rate"></label>
-                                        <label class="form-group"><span class="label">Rate override reason</span><input class="input" aria-label="Override reason" maxlength="1000" data-review-field="override_reason"></label>
-                                    <div class="review-line-checks"><label class="review-check"><input type="checkbox" value="1" data-review-field="confirmed"> Confirm Library unit and quantity</label>
-                                        <button class="btn btn--ghost btn--sm" type="button" data-remove-line>Remove new line</button></div></div></td>
-                                </tr></template>
-                                <button type="button" class="btn btn--secondary btn--sm btn--block" id="add-review-line" data-next-index="{{ $draft->lines->count() }}">Add Library item</button>
+                                <template id="review-line-template">
+                                    <tr class="review-line-details"><td colspan="5"><div class="review-line-fields" data-review-line-fields>
+                                        @include('admin.pages.partials.estimate_line_fields', ['row' => [], 'line' => null, 'i' => '__new__'])
+                                    </div></td></tr>
+                                </template>
+                                <div class="review-line-checks mt-4">
+                                    <button type="button" class="btn btn--secondary btn--sm" id="add-review-line" data-next-index="{{ $draft->lines->count() }}">Add Library item</button>
+                                    <button type="button" class="btn btn--secondary btn--sm" id="add-custom-review-line">Add custom item</button>
+                                </div>
                             @endif
                             <div class="review-analysis-heading"><div class="sec__title">Assessment and supporting evidence</div><div class="sec__sub">Review the four findings and link their supporting photos. Link documents in Submitted Evidence.</div></div>
                             <div class="form-row review-analysis-fields">
@@ -232,10 +236,57 @@
                         </div></section>
                     @endif
                 @endif
-                @if ($repair->attempts->isNotEmpty() || $repair->events->isNotEmpty())
+                @if ($excludedLines?->isNotEmpty() || $excludedLines?->hasPages())
+                    <section class="sec" id="excluded-estimate-items">
+                        <div class="sec__head"><div><div class="sec__title">Excluded items</div><div class="sec__sub">Staff only. These items are omitted from the customer estimate.</div></div></div>
+                        <div class="sec__body">
+                            <div class="table-scroll"><table class="line-items">
+                                <thead><tr><th>Item</th><th>Reason</th><th>Excluded by</th><th>When</th>@if($editable)<th>Action</th>@endif</tr></thead>
+                                <tbody>
+                                    @foreach ($excludedLines as $excludedLine)
+                                        @php($event = $excludedLine->exclusionEvent)
+                                        <tr>
+                                            <td><strong>{{ $excludedLine->name }}</strong>@if($excludedLine->scope)<br>{{ $excludedLine->scope }}@endif</td>
+                                            <td>{{ \App\Services\Estimates\EstimateReview::EXCLUSION_REASONS[$event->details['reason']] ?? 'Reason unavailable' }}@if(filled($event->details['note'] ?? null))<br>{{ $event->details['note'] }}@endif</td>
+                                            <td>{{ $event->actor?->name ?? 'User #'.$event->user_id }}</td>
+                                            <td><time datetime="{{ $event->created_at->toIso8601String() }}">{{ $event->created_at->format('M j, Y H:i') }}</time></td>
+                                            @if ($editable)
+                                                <td>
+                                                    <form method="POST" data-restore-line action="{{ route('admin.repair-requests.lines.restore', [$repair, $excludedLine]) }}">
+                                                        @csrf
+                                                        <input type="hidden" name="review_version" value="{{ $draft->review_version }}">
+                                                        <button class="btn btn--secondary btn--sm" data-loading-text="Restoring…" type="submit">Restore item</button>
+                                                    </form>
+                                                </td>
+                                            @endif
+                                        </tr>
+                                    @endforeach
+                                </tbody>
+                            </table></div>
+                            @include('admin.library.pagination', ['pages' => $excludedLines])
+                        </div>
+                    </section>
+                @endif
+                @if ($repair->attempts->isNotEmpty() || $auditEvents->isNotEmpty())
                     <section class="sec"><div class="sec__head"><div class="sec__title">Notes &amp; audit log</div></div><div class="sec__body">
-                        @foreach ($repair->events as $event)<p>{{ $event->created_at->format('M j, Y H:i') }} · {{ Str::headline($event->action) }} · User #{{ $event->user_id }} @if (! empty($event->details['note'])) · {{ $event->details['note'] }} @endif @if (! empty($event->details['message'])) · {{ $event->details['message'] }} @endif</p>@endforeach
+                        @foreach ($auditEvents as $event)
+                            <p>
+                                <time datetime="{{ $event->created_at->toIso8601String() }}">{{ $event->created_at->format('M j, Y H:i') }}</time>
+                                · {{ Str::headline($event->action) }} · {{ $event->actor?->name ?? 'User #'.$event->user_id }}
+                                @if (in_array($event->action, ['line_excluded', 'line_restored'], true))
+                                    · {{ $event->details['line']['name'] }} (item #{{ $event->details['line_id'] }})
+                                    @if ($event->action === 'line_excluded')
+                                        · {{ \App\Services\Estimates\EstimateReview::EXCLUSION_REASONS[$event->details['reason']] }}
+                                    @else
+                                        · Restored from exclusion event #{{ $event->details['exclusion_event_id'] }}
+                                    @endif
+                                @endif
+                                @if (! empty($event->details['note'])) · {{ $event->details['note'] }} @endif
+                                @if (! empty($event->details['message'])) · {{ $event->details['message'] }} @endif
+                            </p>
+                        @endforeach
                         @foreach ($repair->attempts as $attempt)<p>Run {{ $attempt->run }}, attempt {{ $attempt->attempt }} · {{ ucfirst($attempt->outcome) }} {{ $attempt->error }}</p>@endforeach
+                        @include('admin.library.pagination', ['pages' => $auditEvents])
                     </div></section>
                 @endif
             </div>
@@ -244,9 +295,15 @@
                     <div class="action-card">
                         <div class="action-card__top">
                             <div class="action-card__label">{{ $editable ? 'Draft Total' : 'Estimate Total' }}</div>
-                            <div class="action-card__amount">{{ $draft ? '$'.\App\Services\Estimates\EstimateDisplay::money($draft->total) : '—' }}</div>
+                            <div class="action-card__amount">{{ \App\Services\Estimates\EstimateDisplay::currency(!$editable && $repair->currentRelease ? $repair->currentRelease->snapshot['total'] : $draft?->total) }}</div>
                             <div class="action-card__sub">
-                                @if ($repair->nte === null) No NTE specified.
+                                @if (!$editable && $repair->currentRelease)
+                                    @if (!array_key_exists('nte', $repair->currentRelease->snapshot)) NTE was not recorded for this release.
+                                    @elseif ($repair->currentRelease->snapshot['nte'] === null) No NTE specified at release.
+                                    @elseif ($repair->currentRelease->snapshot['over_nte']) Over released NTE of {{ \App\Services\Estimates\EstimateDisplay::currency($repair->currentRelease->snapshot['nte']) }}
+                                    @else Within released NTE of {{ \App\Services\Estimates\EstimateDisplay::currency($repair->currentRelease->snapshot['nte']) }}
+                                    @endif
+                                @elseif ($repair->nte === null) No NTE specified.
                                 @elseif (! $draft || $draft->lines->isEmpty() || $draft->lines->contains(fn ($line) => $line->line_total === null))
                                     Cannot check yet: unpriced lines remain.
                                 @elseif ($draft->over_nte)<span class="chip status--revision">Over NTE of {{ \App\Services\Estimates\EstimateDisplay::currency($repair->nte) }}</span>
@@ -256,14 +313,13 @@
                         </div>
                         <div class="action-card__body">
                             @if ($editable)
-                                <form method="POST" action="{{ route('admin.repair-requests.release', $repair) }}">
-                                    @csrf
-                                    <input type="hidden" name="review_version" value="{{ $draft->review_version }}">
-                                    <button class="btn btn--success btn--lg btn--block" type="submit" data-loading-text="Releasing estimate…">
-                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
-                                        Verify &amp; Send to Customer
-                                    </button>
-                                </form>
+                                <button class="btn btn--success btn--lg btn--block" type="submit" id="verify-estimate"
+                                        form="estimate-review-form" formaction="{{ route('admin.repair-requests.release', $repair) }}"
+                                        formnovalidate data-loading-text="Releasing estimate…">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+                                    Verify &amp; Send to Customer
+                                </button>
+                                <p class="text-muted" id="verify-estimate-status" role="status">Save your changes before sending.</p>
                                 <a class="btn btn--secondary btn--block" href="#request-message"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9 9 0 0 0-6.7 3M3 3v6h6"/></svg>Request Info from Customer</a>
                             @endif
                             <div class="divider"></div>
@@ -339,6 +395,47 @@
                                     </p>
                                 @endforeach
                             @endif
+                            @if ($editable)
+                                @php($measurements = $repair->estimateMeasurements())
+                                <details class="mt-4" @if ($errors->hasAny(['measurement_review_version', 'measurement_note', 'home_sqft', 'stories', 'dimensions.*'])) open @endif>
+                                    <summary class="btn btn--secondary btn--sm">Correct measurements</summary>
+                                    <form class="mt-2" method="POST" action="{{ route('admin.repair-requests.measurements', $repair) }}">
+                                        @csrf
+                                        @method('PATCH')
+                                        <input type="hidden" name="measurement_review_version" value="{{ $draft->review_version }}">
+                                        @include('shared.auth-field-error', ['name' => 'measurement_review_version'])
+                                        <p class="text-muted">The customer’s submission is kept. A correction requires affected quantities to be verified again.</p>
+                                        <label class="form-group"><span class="label">Total home area (sq ft)</span>
+                                            <input class="input" name="home_sqft" inputmode="decimal" required value="{{ is_scalar(old('home_sqft', $measurements['home_sqft'])) ? old('home_sqft', $measurements['home_sqft']) : '' }}">
+                                            @include('shared.auth-field-error', ['name' => 'home_sqft'])
+                                        </label>
+                                        <label class="form-group"><span class="label">Stories</span>
+                                            <input class="input" name="stories" inputmode="numeric" required value="{{ is_scalar(old('stories', $measurements['stories'])) ? old('stories', $measurements['stories']) : '' }}">
+                                            @include('shared.auth-field-error', ['name' => 'stories'])
+                                        </label>
+                                        @foreach ($measurements['dimensions'] as $index => $area)
+                                            <fieldset class="mt-2">
+                                                <legend>{{ $area['label'] }}</legend>
+                                                <input type="hidden" name="dimensions[{{ $index }}][label]" value="{{ $area['label'] }}">
+                                                <div class="form-row">
+                                                    @foreach (['length' => 'Length (ft)', 'width' => 'Width (ft)', 'height' => 'Height (ft)', 'area' => 'Area (sq ft)'] as $key => $label)
+                                                        @php($measurement = old("dimensions.$index.$key", $area[$key] ?? ''))
+                                                        <label class="form-group"><span class="label">{{ $label }}</span>
+                                                            <input class="input" name="dimensions[{{ $index }}][{{ $key }}]" inputmode="decimal" value="{{ is_scalar($measurement) ? $measurement : '' }}">
+                                                            @include('shared.auth-field-error', ['name' => "dimensions.$index.$key"])
+                                                        </label>
+                                                    @endforeach
+                                                </div>
+                                            </fieldset>
+                                        @endforeach
+                                        <label class="form-group mt-2"><span class="label">Reason for correction</span>
+                                            <textarea class="textarea" name="measurement_note" required maxlength="1000">{{ is_string(old('measurement_note')) ? old('measurement_note') : '' }}</textarea>
+                                            @include('shared.auth-field-error', ['name' => 'measurement_note'])
+                                        </label>
+                                        <button type="submit" class="btn btn--secondary btn--sm" data-loading-text="Saving measurements…">Save corrected measurements</button>
+                                    </form>
+                                </details>
+                            @endif
                         </div>
                     </div>
                 </section>
@@ -368,7 +465,9 @@
                     <form method="POST" action="{{ route('admin.repair-requests.nte', $repair) }}">
                         @csrf
                         @method('PATCH')
-                        <label for="staff-nte" class="label">Amount (USD)</label>
+                        <input type="hidden" name="expected_nte" value="{{ $repair->nte }}">
+                        <label for="staff-nte" class="label">Current request NTE (USD)</label>
+                        @if ($repair->currentRelease)<p class="text-muted">The released estimate keeps its original NTE verdict.</p>@endif
                         <input class="input" id="staff-nte" name="nte" type="number" min="0" step="0.01" value="{{ $repair->nte }}">
                         @include('shared.auth-field-error', ['name' => 'nte'])
                         <button class="btn btn--secondary btn--sm mt-2" type="submit" data-loading-text="Updating NTE…">Update NTE</button>
@@ -376,6 +475,17 @@
                 </div></section>
             </aside>
         </div>
+        @if ($editable)
+            <input type="hidden" form="estimate-review-form" name="review_complete" value="1">
+        @endif
+        @if ($draft)
+            @foreach ($draft->lines->filter(fn ($line) => $line->pricing_kind === 'custom' && ! $line->published_task_id && $line->line_total !== null) as $line)
+                <form id="publish-line-{{ $line->id }}" method="POST" action="{{ route('admin.repair-requests.lines.publish', [$repair, $line->id]) }}">
+                    @csrf
+                    <input type="hidden" name="review_version" value="{{ $draft->review_version }}">
+                </form>
+            @endforeach
+        @endif
     @else
         <section class="sec"><div class="sec__body">Select a request to review. <a href="{{ route('admin.estimates') }}">Open Estimate Queue</a></div></section>
     @endif

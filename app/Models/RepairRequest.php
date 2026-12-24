@@ -60,6 +60,32 @@ class RepairRequest extends Model
         return $this->hasMany(RepairEstimateEvent::class)->latest('id');
     }
 
+    public function nextDraftReviewVersion(): int
+    {
+        $previous = $this->events()->where('action', 'ai_requeued')->first(['details']);
+        $version = $previous?->details['previous_draft']['review_version'] ?? null;
+        $release = $this->currentRelease?->snapshot['review_version'] ?? null;
+
+        return $version === null && $release === null ? 0 : max((int) $version, (int) $release) + 1;
+    }
+
+    public function hasStalledAnalysis(?RepairAiAttempt $attempt): bool
+    {
+        if (! in_array($this->status, ['ai_pending', 'ai_retrying'], true) || $attempt?->waitUntil()?->isFuture()) {
+            return false;
+        }
+
+        return $attempt?->lease_expires_at !== null
+            || ($attempt?->retry_at ?? $this->updated_at)->copy()->addSeconds(max(120, (int) config('queue.connections.database.retry_after', 150)))->isPast();
+    }
+
+    public function estimateMeasurements(): array
+    {
+        $correction = $this->events()->where('action', 'measurements_corrected')->first(['details']);
+
+        return $correction?->details['after'] ?? $this->only(['home_sqft', 'stories', 'dimensions']);
+    }
+
     public function scopeForTrade($query, string $trade)
     {
         return match ($query->getConnection()->getDriverName()) {

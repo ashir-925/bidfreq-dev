@@ -24,6 +24,11 @@ return Application::configure(basePath: dirname(__DIR__))
         $exceptions->report(fn (Throwable $e) => ReportFailure::log($e, 'request.failed'))->stop();
         $exceptions->respond(function (Response $response, Throwable $exception, Request $request) {
             $status = $response->getStatusCode();
+            if (in_array($status, [403, 404], true) && ($request->routeIs('*.projects.payment.*', 'projects.payment.*', 'admin.projects.invoice', 'admin.projects.payment', 'admin.projects.refund'))) {
+                \App\Support\ProjectBillingLog::record('billing.access_denied', [
+                    'actor_id' => $request->user()?->id, 'route' => $request->route()?->getName(), 'status' => $status,
+                ]);
+            }
             $message = match ($status) {
                 403 => 'You do not have access to this page.',
                 404 => 'We could not find that page.',

@@ -11,6 +11,11 @@ class RepairDraft extends Model
 
     public function lines()
     {
-        return $this->hasMany(RepairDraftLine::class)->orderBy('id');
+        return $this->hasMany(RepairDraftLine::class)->whereNull('exclusion_event_id')->orderBy('id');
+    }
+
+    public function excludedLines()
+    {
+        return $this->hasMany(RepairDraftLine::class)->whereNotNull('exclusion_event_id')->orderBy('id');
     }
 }

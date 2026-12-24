@@ -5,16 +5,17 @@ namespace App\Jobs;
 use App\Models\RepairRequest;
 use App\Services\Estimates\EstimatePdf;
 use App\Models\User;
-use App\Support\ReportFailure;
+use App\Support\EstimateLog;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
+use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Support\Facades\Mail;
 use Throwable;
 
 class SendRepairRequestNotice implements ShouldQueue
 {
-    use Dispatchable, Queueable;
+    use Dispatchable, InteractsWithQueue, Queueable;
 
     public $tries = 3;
 
@@ -30,6 +31,7 @@ class SendRepairRequestNotice implements ShouldQueue
 
     public function handle(): void
     {
+        $started = hrtime(true);
         $repair = RepairRequest::findOrFail($this->requestId);
         $recipient = User::findOrFail($this->recipientId);
         if ($recipient->status !== 'active' || ! $recipient->hasVerifiedEmail()) {
@@ -47,10 +49,14 @@ class SendRepairRequestNotice implements ShouldQueue
             'ready' => ['Estimate ready', 'Your BidFreq estimate for '.$repair->number().' is ready. Sign in to review it and record your decision.'],
             'needs_info' => ['More information needed', 'Please sign in to respond to the information request for '.$repair->number().'.'],
             'declined' => ['Request declined', 'Please sign in for the decision and reason for '.$repair->number().'.'],
-            'failed' => ['Estimate request needs manual review', 'AI analysis reached its retry limit for '.$repair->number().'. Open the Admin request inbox to review it.'],
+            'failed' => ['Estimate request needs manual review', 'AI analysis could not finish for '.$repair->number().'. Open the Admin request inbox to review or retry it.'],
             default => ['New estimate request', 'A '.ucfirst($repair->priority).' priority request ('.$repair->number().') is available in the Admin request inbox.'],
         };
 
+        $context = [
+            'repair_request_id' => $repair->id, 'user_id' => $recipient->id, 'release_id' => $this->releaseId,
+            'notice_kind' => $this->kind, 'delivery_attempt' => $this->attempts(),
+        ];
         try {
             if ($this->releaseId !== null) {
                 $release = $repair->releases()->findOrFail($this->releaseId);
@@ -63,8 +69,14 @@ class SendRepairRequestNotice implements ShouldQueue
                 Mail::raw($body, fn ($message) => $message->to($recipient->email)->subject($subject.' · BidFreq'));
             }
         } catch (Throwable $e) {
-            ReportFailure::log($e, 'repair.email.'.$this->kind, $recipient->id);
+            $code = $e->getCode();
+            EstimateLog::record('error', 'estimate.email.failed', $context + [
+                'outcome' => 'failed',
+                'transport_status' => is_int($code) && $code >= 400 && $code <= 599 ? $code : null,
+                'retry_decision' => $this->attempts() < $this->tries ? 'retry_delivery' : 'exhausted',
+            ], $started, $e);
             throw new \RuntimeException('Request email delivery failed.');
         }
+        EstimateLog::record('info', 'estimate.email.delivered', $context + ['outcome' => 'succeeded'], $started);
     }
 }

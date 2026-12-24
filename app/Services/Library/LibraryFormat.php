@@ -22,6 +22,13 @@ class LibraryFormat
         'bidfreq_standard_rate', 'standard_hours', 'labor_cost_market_avg',
     ];
 
+    public const REFERENCE_FIELDS = ['evergreen_low', 'evergreen_typical', 'evergreen_high', 'standard_hours', 'labor_cost_market_avg'];
+
+    public static function isEstimateTask(mixed $id): bool
+    {
+        return is_string($id) && preg_match('/^BF-C-[0-9A-HJKMNP-TV-Z]{26}$/D', $id) === 1;
+    }
+
     public function read(string $path, string $extension): array
     {
         $size = filesize($path);
@@ -74,6 +81,12 @@ class LibraryFormat
 
     public function normalize(array $row): array
     {
+        $fromEstimate = self::isEstimateTask($row['task_id'] ?? null);
+        if ($fromEstimate) {
+            foreach (self::REFERENCE_FIELDS as $field) {
+                $row[$field] = ($row[$field] ?? null) === '' ? null : ($row[$field] ?? null);
+            }
+        }
         foreach (self::NUMBERS as $field) {
             if (isset($row[$field]) && (is_int($row[$field]) || is_float($row[$field]))) {
                 $row[$field] = (string) $row[$field];
@@ -81,20 +94,21 @@ class LibraryFormat
         }
 
         $decimal = 'regex:/^\d{1,10}(?:\.\d{1,6})?$/D';
+        $referenceDecimal = [$fromEstimate ? 'nullable' : 'required', 'string', $decimal];
         $rate = $row['bidfreq_standard_rate'] ?? null;
         $quote = is_string($rate) && preg_match('/^Quote by scope(?: \(reference \$((?:\d{1,3}(?:,\d{3})+|\d{1,10})(?:\.\d{1,6})?)\))?$/D', $rate, $parts);
         $data = Validator::make($row, [
             'task_id' => ['required', 'string', 'max:32', 'regex:/^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*$/D'],
             'task_name' => ['required', 'string', 'max:255'],
             'unit' => ['required', 'string', 'max:100'],
-            'evergreen_low' => ['required', 'string', $decimal],
-            'evergreen_typical' => ['required', 'string', $decimal],
-            'evergreen_high' => ['required', 'string', $decimal],
+            'evergreen_low' => $referenceDecimal,
+            'evergreen_typical' => $referenceDecimal,
+            'evergreen_high' => $referenceDecimal,
             'times_seen_scopes' => ['required', 'integer', 'min:0', 'max:2147483647'],
             'bidfreq_standard_rate' => $quote ? ['required', 'string', 'max:255'] : ['required', 'string', $decimal],
-            'standard_hours' => ['required', 'string', $decimal],
+            'standard_hours' => $referenceDecimal,
             'hours_basis' => ['required', 'string', 'max:255'],
-            'labor_cost_market_avg' => ['required', 'string', $decimal],
+            'labor_cost_market_avg' => $referenceDecimal,
             'source' => ['required', 'string', 'max:2000'],
             'effective_date' => ['required', 'date_format:Y-m-d'],
             'version' => ['required', 'string', 'max:50'],
@@ -107,11 +121,13 @@ class LibraryFormat
             }
         }
 
-        foreach (array_diff(self::NUMBERS, ['times_seen_scopes', 'bidfreq_standard_rate']) as $field) {
-            $data[$field] = $this->decimal($data[$field]);
+        foreach (self::REFERENCE_FIELDS as $field) {
+            $data[$field] = isset($data[$field]) ? $this->decimal($data[$field]) : null;
         }
-        if (BigDecimal::of($data['evergreen_low'])->compareTo($data['evergreen_typical']) > 0
-            || BigDecimal::of($data['evergreen_typical'])->compareTo($data['evergreen_high']) > 0) {
+        $range = array_filter([$data['evergreen_low'], $data['evergreen_typical'], $data['evergreen_high']], fn ($value) => $value !== null);
+        if ($range !== [] && (count($range) !== 3
+            || BigDecimal::of($data['evergreen_low'])->compareTo($data['evergreen_typical']) > 0
+            || BigDecimal::of($data['evergreen_typical'])->compareTo($data['evergreen_high']) > 0)) {
             throw ValidationException::withMessages(['evergreen_typical' => 'The Evergreen range must be ordered low, typical, high.']);
         }
 

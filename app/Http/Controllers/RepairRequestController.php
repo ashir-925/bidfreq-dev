@@ -8,6 +8,7 @@ use App\Jobs\SendRepairRequestNotice;
 use App\Models\RepairRequest;
 use App\Models\RepairRequestFile;
 use App\Support\ReportFailure;
+use App\Support\EstimateLog;
 use App\Models\RepairEstimateRelease;
 use App\Services\Estimates\EstimateReview;
 use App\Services\Estimates\EstimatePdf;
@@ -59,19 +60,21 @@ class RepairRequestController extends Controller
 
     public function store(SubmitRepairRequest $request)
     {
+        $started = hrtime(true);
         $data = $request->validated();
         $data['dimensions'] ??= [];
         $owner = $request->user()->id;
         $existing = fn () => RepairRequest::where('user_id', $owner)->where('submission_key', $data['submission_key'])->first();
-        if ($repair = $existing()) {
-            return $this->received($repair);
-        }
-
         $paths = [];
         $reference = (string) Str::uuid();
-        $disk = Storage::disk(config('estimate_requests.disk'));
+        $disk = null;
+        $commitAttempted = false;
 
         try {
+            if ($repair = $existing()) {
+                return $this->received($repair);
+            }
+            $disk = Storage::disk(config('estimate_requests.disk'));
             $attachments = [];
             foreach (['photos' => 'photo', 'documents' => 'document'] as $field => $kind) {
                 foreach ($request->file($field, []) as $index => $file) {
@@ -88,6 +91,7 @@ class RepairRequestController extends Controller
                 }
             }
 
+            $commitAttempted = true;
             $repair = DB::transaction(function () use ($data, $owner, $reference, $attachments) {
                 $repair = RepairRequest::create(Arr::except($data, ['photos', 'documents', 'photo_trades', 'consent']) + [
                     'user_id' => $owner, 'reference' => $reference, 'dimensions' => [], 'status' => 'ai_pending',
@@ -100,20 +104,46 @@ class RepairRequestController extends Controller
                 AnalyzeRepairRequest::dispatch($repair->id, 1)->onConnection($connection);
 
                 return $repair;
-            });
+            }, 3);
         } catch (Throwable $e) {
-            $disk->delete($paths);
-            if ($repair = $existing()) {
+            $repair = null;
+            $knownState = ! $commitAttempted;
+            if ($commitAttempted) {
+                try {
+                    $repair = $existing();
+                    $knownState = true;
+                } catch (Throwable $lookupError) {
+                    EstimateLog::record('error', 'estimate.submission.state_unavailable', [
+                        'user_id' => $owner, 'outcome' => 'private_files_retained',
+                    ], exception: $lookupError);
+                }
+            }
+            if ($knownState && $paths !== [] && $repair?->reference !== $reference) {
+                try {
+                    if (! $disk->delete($paths)) {
+                        EstimateLog::record('warning', 'estimate.submission.cleanup_failed', ['user_id' => $owner, 'file_count' => count($paths)]);
+                    }
+                } catch (Throwable $cleanupError) {
+                    EstimateLog::record('warning', 'estimate.submission.cleanup_failed', [
+                        'user_id' => $owner, 'file_count' => count($paths),
+                    ], exception: $cleanupError);
+                }
+            }
+            if ($repair) {
                 return $this->received($repair);
             }
 
-            ReportFailure::log($e, 'repair.submit', $owner);
+            EstimateLog::record('error', 'estimate.submission.failed', ['user_id' => $owner, 'outcome' => 'failed'], $started, $e);
             $message = 'We could not save your request. Please try again.';
 
             return $request->expectsJson()
                 ? response()->json(['message' => $message], 503)
                 : back()->withInput()->with('error', $message);
         }
+
+        EstimateLog::record('info', 'estimate.submission.saved', [
+            'repair_request_id' => $repair->id, 'user_id' => $owner, 'outcome' => 'succeeded', 'file_count' => count($paths),
+        ], $started);
 
         return $this->received($repair);
     }
@@ -144,7 +174,20 @@ class RepairRequestController extends Controller
             'acceptance' => ['accepted_if:decision,approve'],
         ]);
         $input['release_id'] = (int) $input['release_id'];
-        $review->decide($repair, $request->user(), $input);
+        try {
+            $review->decide($repair, $request->user(), $input);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            throw $e;
+        } catch (Throwable $e) {
+            EstimateLog::record('error', 'estimate.customer.decision_failed', [
+                'repair_request_id' => $repair->id, 'user_id' => $request->user()->id, 'release_id' => $input['release_id'],
+            ], exception: $e);
+            $message = 'We could not record your estimate decision. Reload the estimate before trying again.';
+
+            return $request->expectsJson()
+                ? response()->json(['message' => $message], 503)
+                : back()->withInput()->with('error', $message);
+        }
 
         return back()->with('status', 'Your estimate decision was recorded.');
     }

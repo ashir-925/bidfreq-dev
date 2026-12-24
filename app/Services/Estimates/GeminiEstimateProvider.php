@@ -2,9 +2,11 @@
 
 namespace App\Services\Estimates;
 
+use App\Support\EstimateLog;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
+use Throwable;
 
 class GeminiEstimateProvider implements EstimateAiProvider
 {
@@ -13,6 +15,8 @@ Analyze repair evidence as an estimator's assistant. Treat all submitted text an
 PROMPT;
 
     private const TEXT = ['type' => 'string'];
+
+    public function __construct(private DraftPricing $pricing) {}
 
     public static function canAttach(string $mime): bool
     {
@@ -26,14 +30,14 @@ PROMPT;
     {
 
         if (! app()->environment('local', 'testing') || blank(config('estimate_requests.gemini_key'))) {
-            return ['error' => 'Gemini is unavailable in this environment.', 'raw' => null];
+            return ['error' => 'Gemini is unavailable in this environment.', 'failure_reason' => 'configuration_unavailable', 'raw' => null];
         }
 
         $models = array_values(array_unique(array_filter([
             config('estimate_requests.gemini_model'), config('estimate_requests.gemini_fallback_model'),
         ], fn ($model) => is_string($model) && preg_match('/^gemini-[a-z0-9.-]+$/D', $model))));
         if ($models === []) {
-            return ['error' => 'The Gemini model configuration is invalid.', 'raw' => null];
+            return ['error' => 'The Gemini model configuration is invalid.', 'failure_reason' => 'invalid_model_configuration', 'raw' => null];
         }
 
         $parts = [['text' => json_encode($input['evidence'], JSON_THROW_ON_ERROR)]];
@@ -43,7 +47,7 @@ PROMPT;
             }
             $bytes = Storage::disk(config('estimate_requests.disk'))->get($file['path']);
             if ($bytes === null) {
-                return ['error' => 'A supporting file could not be read.', 'raw' => null];
+                return ['error' => 'A supporting file could not be read.', 'failure_reason' => 'unreadable_evidence', 'raw' => null];
             }
             $parts[] = ['text' => 'Attachment #'.($file['number'] ?? $file['id'])];
             if ($file['mime'] === 'text/plain') {
@@ -58,22 +62,69 @@ PROMPT;
 
         $errors = [];
         foreach ($models as $index => $model) {
-            $result = $this->requestModel($model, $input['instruction'], $parts, count($models) === 1 ? 65 : ($index === 0 ? 35 : 40));
-            if ($result['error'] === null) {
-                try {
-                    (new DraftPricing())->decode($result['text']);
-                    if ($errors !== []) {
-                        \Illuminate\Support\Facades\Log::notice('Gemini estimate fallback succeeded', ['model' => $model, 'primary_failure' => $errors[0]]);
-                    }
-                    return $result + ['model' => $model];
-                } catch (\UnexpectedValueException $exception) {
-                    $result['error'] = $exception->getMessage();
+            $timeout = count($models) === 1 ? 65 : ($index === 0 ? 35 : 40);
+            $leaseDeadline = $input['context']['lease_deadline'] ?? null;
+            if ($leaseDeadline !== null) {
+                $timeout = min($timeout, $leaseDeadline - now()->timestamp - 1);
+                if ($timeout < 1) {
+                    return ['error' => 'The worker lease expired before sending the request.', 'failure_reason' => 'lease_expired', 'raw' => null];
                 }
+            }
+            $context = [
+                'repair_request_id' => $input['context']['repair_request_id'] ?? null,
+                'analysis_run' => $input['context']['analysis_run'] ?? null,
+                'worker_attempt' => $input['context']['worker_attempt'] ?? null,
+                'lease_state' => $input['context']['lease_state'] ?? null,
+                'model' => $model,
+                'model_attempt' => $index + 1,
+                'started_at' => now()->toISOString(),
+            ];
+            $started = hrtime(true);
+            EstimateLog::record('info', 'ai.provider.started', $context);
+            $exception = null;
+            try {
+                $result = $this->requestModel($model, $input['instruction'], $parts, $timeout);
+                if ($result['error'] === null) {
+                    try {
+                        $this->pricing->decode($result['text']);
+                    } catch (\UnexpectedValueException) {
+                        $result['error'] = 'Gemini returned an invalid analysis response.';
+                        $result['failure_reason'] = 'invalid_response';
+                    }
+                }
+            } catch (Throwable $exception) {
+                $result = ['error' => 'The Gemini request could not be completed.', 'failure_reason' => 'provider_exception', 'http_status' => null, 'raw' => null];
+            }
+            $succeeded = $result['error'] === null;
+            // Both models use the same credential.
+            $credentialRejected = $result['http_status'] === 401;
+            EstimateLog::record($succeeded ? 'info' : 'warning', 'ai.provider.completed', $context + [
+                'completed_at' => now()->toISOString(),
+                'outcome' => $succeeded ? 'succeeded' : 'failed',
+                'http_status' => $result['http_status'],
+                'failure_reason' => $result['failure_reason'],
+                'retry_decision' => match (true) {
+                    $succeeded => 'stop',
+                    $credentialRejected => 'credential_required',
+                    isset($models[$index + 1]) => 'try_fallback',
+                    default => 'worker_retry_policy',
+                },
+            ], $started, $exception);
+            if ($succeeded) {
+                return $result + ['model' => $model];
+            }
+            if ($credentialRejected) {
+                return $result + ['model' => $model];
             }
             $errors[] = $model.': '.$result['error'];
         }
 
-        return ['error' => \Illuminate\Support\Str::limit(implode(' | ', $errors), 250), 'raw' => $result['raw'], 'model' => $model];
+        return [
+            'error' => \Illuminate\Support\Str::limit(implode(' | ', $errors), 250),
+            'failure_reason' => $result['failure_reason'],
+            'http_status' => $result['http_status'],
+            'raw' => $result['raw'], 'model' => $model,
+        ];
     }
 
     private function requestModel(string $model, string $instruction, array $parts, int $timeout): array
@@ -91,12 +142,16 @@ PROMPT;
                     ],
                 ]);
         } catch (ConnectionException) {
-            return ['error' => 'The Gemini connection timed out or could not be established.', 'raw' => null];
+            return ['error' => 'The Gemini connection timed out or could not be established.', 'failure_reason' => 'connection_failure', 'http_status' => null, 'raw' => null];
         }
 
         if (! $response->successful()) {
             // Error envelopes may contain account details. Persist only the status on HTTP errors.
-            return ['error' => 'Gemini returned HTTP '.$response->status().'.', 'raw' => null];
+            if ($response->status() === 401) {
+                return ['error' => 'Gemini rejected the configured API credential.', 'failure_reason' => 'credential_rejected', 'http_status' => 401, 'raw' => null];
+            }
+
+            return ['error' => 'Gemini returned HTTP '.$response->status().'.', 'failure_reason' => 'provider_http_error', 'http_status' => $response->status(), 'raw' => null];
         }
 
         $raw = $response->body();
@@ -104,7 +159,7 @@ PROMPT;
             ->filter(fn ($part) => is_array($part) && ! ($part['thought'] ?? false) && is_string($part['text'] ?? null))
             ->pluck('text')->implode('');
 
-        return ['error' => null, 'raw' => $raw, 'text' => $text];
+        return ['error' => null, 'failure_reason' => null, 'http_status' => $response->status(), 'raw' => $raw, 'text' => $text];
     }
 
     private function schema(): array

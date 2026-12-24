@@ -100,10 +100,10 @@ class ProjectChangeOrderController extends Controller
             }
             $order->update(['status' => $next]);
             return ['order_id' => $order->id, 'before' => $previous, 'after' => $next];
-        });
+        }, $next === 'approved' ? $order->id : null);
     }
 
-    private function mutate(Request $request, Project $project, callable $mutation)
+    private function mutate(Request $request, Project $project, callable $mutation, ?int $approvedOrderId = null)
     {
         try {
             DB::transaction(function () use ($request, $project, $mutation) {
@@ -118,6 +118,12 @@ class ProjectChangeOrderController extends Controller
         } catch (Throwable $exception) {
             ReportFailure::log($exception, 'project.change_order', $request->user()->id);
             return back()->withInput()->with('error', 'Could not save the Change Order.');
+        }
+        if ($approvedOrderId !== null) {
+            \App\Support\ProjectBillingLog::record('billing.project_summary_changed', [
+                'project_id' => $project->id, 'actor_id' => $request->user()->id,
+                'order_id' => $approvedOrderId, 'trigger' => 'change_order_approved',
+            ]);
         }
         return back()->with('status', 'Change Order saved.');
     }

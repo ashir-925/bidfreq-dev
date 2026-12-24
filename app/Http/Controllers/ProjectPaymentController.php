@@ -2,106 +2,89 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\{Project, ProjectInvoice, ProjectPayment};
-use App\Services\{ProjectPaymentProvider};
-use App\Support\ReportFailure;
-use Brick\Math\BigDecimal;
+use App\Models\{Project, ProjectInvoice};
+use App\Services\{ProjectCardPayments, ProjectFinance};
+use App\Support\ProjectBillingLog;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\{DB, Gate};
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\ValidationException;
 use Throwable;
 
 class ProjectPaymentController extends Controller
 {
-    public function start(Request $request, Project $project, ProjectInvoice $invoice, ProjectPaymentProvider $provider)
+    public function start(Request $request, Project $project, ProjectInvoice $invoice, ProjectCardPayments $payments)
     {
-        Gate::authorize('view', $project);
-        abort_unless($request->user()->id === (int) $project->user_id && (int) $invoice->project_id === $project->id, 403);
+        $this->authorizeInvoice($request, $project, $invoice);
         abort_unless(config('project_payments.stripe.key') && config('project_payments.stripe.secret'), 503);
         $data = $request->validate(['amount' => ProjectBillingController::MONEY, 'reference' => 'required|uuid']);
-        $amount = BigDecimal::of($data['amount']);
         try {
-            $payment = DB::transaction(function () use ($project, $invoice, $data, $amount) {
-                Project::lockForUpdate()->findOrFail($project->id);
-                $invoice->refresh()->load('payments');
-                $known = $invoice->payments->firstWhere('reference', $data['reference']);
-                $open = $invoice->payments->first(fn ($record) => $record->provider !== 'manual' && in_array($record->status, ['pending', 'failed'], true));
-                if ($invoice->status !== 'sent' || $amount->isGreaterThan($invoice->balance()) || $amount->isLessThan('0.50') || $amount->isGreaterThan('999999.99')
-                    || ($known && (!$open || !$open->is($known)))
-                    || ($open && (! $amount->isEqualTo($open->amount) || $open->provider !== config('project_payments.provider')))) {
-                    throw ValidationException::withMessages(['amount' => 'Enter a payable amount within the invoice balance, or cancel the current attempt before changing its amount.']);
-                }
-                return $open ?? $invoice->payments()->create([
-                    'reference' => $data['reference'], 'provider' => config('project_payments.provider'), 'status' => 'pending', 'amount' => (string) $amount,
-                ]);
-            });
-            $session = $provider->session($payment);
-            ProjectPayment::whereKey($payment->id)->whereNull('provider_id')->update(['provider_id' => $session['id']]);
-            return response()->json(['client_secret' => $session['client_secret']])->header('Cache-Control', 'no-store');
+            $secret = $payments->start($project, $invoice, strtolower($data['reference']), ProjectFinance::money($data['amount']), $request->user()->id);
+
+            return response()->json(['client_secret' => $secret])->header('Cache-Control', 'no-store');
         } catch (ValidationException $exception) {
             throw $exception;
         } catch (Throwable $exception) {
-            ReportFailure::log($exception, 'project.payment.start', $request->user()->id);
+            $this->failure('payment_start_failed', $request, $project, $invoice, $exception);
+
             return response()->json(['message' => 'The card form could not be prepared. Try again.'], 503);
         }
     }
 
-    public function cancel(Request $request, Project $project, ProjectInvoice $invoice, ProjectPaymentProvider $provider)
+    public function cancel(Request $request, Project $project, ProjectInvoice $invoice, ProjectCardPayments $payments)
     {
-        Gate::authorize('view', $project);
-        abort_unless(($request->routeIs('admin.*') || $request->user()->id === (int) $project->user_id) && (int) $invoice->project_id === $project->id, 403);
+        $this->authorizeInvoice($request, $project, $invoice);
         try {
-            DB::transaction(function () use ($project, $invoice, $provider, $request) {
-                $current = Project::lockForUpdate()->findOrFail($project->id);
-                $payment = $invoice->payments()->where('provider', config('project_payments.provider'))->whereIn('status', ['pending', 'failed'])->first();
-                if ($payment) {
-                    $provider->cancel($payment);
-                    $payment->update(['status' => 'cancelled']);
-                    $current->events()->create(['user_id' => $request->user()->id, 'action' => 'payment_attempt_cancelled', 'details' => ['payment_id' => $payment->id]]);
-                }
-            });
+            $payments->cancel($project, $invoice, $request->user()->id);
         } catch (Throwable $exception) {
-            ReportFailure::log($exception, 'project.payment.cancel_attempt', $request->user()->id);
-            return back()->with('error', 'The card attempt could not be cancelled. It may already be processing.');
+            $this->failure('payment_cancel_failed', $request, $project, $invoice, $exception);
+
+            return back()->with('error', 'The card attempt could not be cleared. Check its payment status before trying again.');
         }
+
         return back()->with('status', 'Card attempt cleared.');
     }
 
-    public function verify(Request $request, Project $project, ProjectInvoice $invoice, ProjectPaymentProvider $provider)
+    public function verify(Request $request, Project $project, ProjectInvoice $invoice, ProjectCardPayments $payments)
     {
-        Gate::authorize('view', $project);
-        abort_unless(($request->routeIs('admin.*') || $request->user()->id === (int) $project->user_id)
-            && (int) $invoice->project_id === $project->id, 403);
+        $this->authorizeInvoice($request, $project, $invoice);
         try {
-            $status = DB::transaction(function () use ($request, $project, $invoice, $provider) {
-                $current = Project::lockForUpdate()->findOrFail($project->id);
-                $payment = $invoice->payments()->where('provider', config('project_payments.provider'))
-                    ->whereIn('status', ['pending', 'failed'])->first();
-                if (! $payment) {
-                    return $invoice->payments()->where('provider', config('project_payments.provider'))->value('status') ?? 'none';
-                }
-                $verified = $provider->verify($payment);
-                $before = $payment->status;
-                $payment->update([
-                    'status' => $verified['status'], 'provider_id' => $verified['id'], 'method' => 'Card',
-                    'received_on' => $verified['status'] === 'completed' ? today() : null,
-                ]);
-                if ($before !== $payment->status) {
-                    $current->events()->create(['user_id' => $request->user()->id, 'action' => 'card_payment_verified',
-                        'details' => ['payment_id' => $payment->id, 'before' => $before, 'after' => $payment->status]]);
-                }
-                return $payment->status;
-            });
+            $status = $payments->check($project, $invoice, $request->user()->id);
         } catch (Throwable $exception) {
-            ReportFailure::log($exception, 'project.payment.verify', $request->user()->id);
-            if ($request->expectsJson()) {
-                return response()->json(['message' => 'Payment status is unavailable. Check again shortly.'], 503);
-            }
-            return back()->with('error', 'Payment status is unavailable. Check again shortly.');
+            $this->failure('payment_check_failed', $request, $project, $invoice, $exception);
+            $message = 'Payment status is unavailable. Check again shortly.';
+
+            return $request->expectsJson() ? response()->json(['message' => $message], 503) : back()->with('error', $message);
         }
         if ($request->expectsJson()) {
             return response()->json(['status' => $status])->header('Cache-Control', 'no-store');
         }
-        return back()->with('status', 'Card payment status: '.$status.'.');
+
+        $message = match ($status) {
+            'completed' => 'Card payment confirmed.',
+            'pending' => 'This card payment is still pending. Check again shortly.',
+            'failed' => 'This payment did not go through. You can resume the card attempt.',
+            'cancelled' => 'This card attempt was cleared.',
+            default => 'There is no card attempt to check.',
+        };
+        return back()->with('status', $message);
+    }
+
+    private function authorizeInvoice(Request $request, Project $project, ProjectInvoice $invoice): void
+    {
+        if ($request->routeIs('admin.*')) {
+            Gate::authorize('manage', Project::class);
+        } else {
+            Gate::authorize('view', $project);
+            abort_unless($request->user()->id === (int) $project->user_id, 403);
+        }
+        abort_unless((int) $invoice->project_id === $project->id, 403);
+    }
+
+    private function failure(string $event, Request $request, Project $project, ProjectInvoice $invoice, Throwable $exception): void
+    {
+        ProjectBillingLog::record('billing.'.$event, [
+            'actor_id' => $request->user()->id, 'route' => $request->route()?->getName(),
+            'project_id' => $project->id, 'invoice_id' => $invoice->id,
+        ], $exception);
     }
 }

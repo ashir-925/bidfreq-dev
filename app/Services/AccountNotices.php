@@ -12,7 +12,7 @@ class AccountNotices
 {
     public function project(ProjectEvent $event): void
     {
-        $project = $event->project;
+        $billingActions = ['invoice_saved', 'invoice_created', 'invoice_issued', 'invoice_cancelled', 'card_payment_verified', 'payment_recorded', 'refund_recorded'];
         $title = match ($event->action) {
             'project_created' => 'Project created',
             'project_updated' => 'Project details updated',
@@ -20,14 +20,17 @@ class AccountNotices
             'document_added' => 'Project document uploaded',
             'walkthrough_updated' => 'Walkthrough updated',
             'change_order_updated' => ($event->details['after'] ?? null) === 'approved' ? 'Change Order approved' : null,
-            'invoice_saved' => ($event->details['after']['status'] ?? null) === 'sent' && ($event->details['before']['status'] ?? null) !== 'sent' ? 'Invoice available' : null,
+            'invoice_saved', 'invoice_created', 'invoice_issued' => ($event->details['after']['status'] ?? null) === 'sent' && ($event->details['before']['status'] ?? null) !== 'sent' ? 'Invoice available' : null,
+            'invoice_cancelled' => ($event->details['before']['status'] ?? null) === 'sent' ? 'Invoice cancelled' : null,
             'card_payment_verified' => match ($event->details['after'] ?? null) { 'completed' => 'Card payment confirmed', 'failed' => 'Card payment declined', default => null },
             'payment_recorded' => ($event->details['after']['status'] ?? null) === 'refunded' ? 'Refund recorded' : 'Payment record added',
+            'refund_recorded' => 'Refund recorded',
             'project_file_removed' => 'Project attachment removed',
             default => null,
         };
         if (!$title) return;
-        $category = in_array($event->action, ['invoice_saved', 'card_payment_verified', 'payment_recorded'], true) ? 'billing' : 'projects';
+        $project = $event->project;
+        $category = in_array($event->action, $billingActions, true) ? 'billing' : 'projects';
         if ($event->action === 'project_updated' && ($event->details['before']['status'] ?? null) !== ($event->details['after']['status'] ?? null)) {
             $title = 'Project status: '.Str::headline($event->details['after']['status']);
         }

@@ -13,6 +13,20 @@ class DraftPricing
 {
     public const BASES = ['customer_measurement', 'counted_from_photo', 'calculated_from_customer_measurement', 'cannot_determine'];
 
+    public const FINDINGS = ['complaint', 'cause', 'correction', 'complications'];
+
+    public const QUANTITY_PATTERN = '/^\d{1,8}(?:\.\d{1,6})?$/D';
+
+    public const RATE_PATTERN = '/^\d{1,10}(?:\.\d{1,6})?$/D';
+
+    public const QUANTITY_MISSING = 'Quantity could not be determined';
+
+    public const DUPLICATE_SCOPE = 'Repeated task or custom repair in the same scope';
+
+    public const MEASUREMENTS_CHANGED = 'Measurements changed: verify quantity';
+
+    public const CONFIRM_UNIT = 'Confirm unit and quantity';
+
     public function decode(string $text): array
     {
         try {
@@ -25,7 +39,7 @@ class DraftPricing
         }
 
         $analysis = [];
-        foreach (['complaint', 'cause', 'correction', 'complications', 'uncertainty'] as $field) {
+        foreach ([...self::FINDINGS, 'uncertainty'] as $field) {
             if (! is_string($data->$field ?? null) || trim($data->$field) === '' || mb_strlen($data->$field) > 5000) {
                 throw new UnexpectedValueException('The Gemini response is missing a valid '.$field.'.');
             }
@@ -52,11 +66,12 @@ class DraftPricing
         return BigDecimal::of($quantity)->multipliedBy($rate)->toScale(2, RoundingMode::HalfUp);
     }
 
-    public function calculate(RepairRequest $repair, array $analysis, array $items, ?array $allowedTaskIds = null): array
+    public function calculate(RepairRequest $repair, array $analysis, array $items, ?array $allowedTaskIds = null, ?array $sentFileNumbers = null): array
     {
+        $allowed = $allowedTaskIds === null ? null : array_fill_keys($allowedTaskIds, true);
         $ids = collect($items)->map(fn ($item) => $item->task_id ?? null)
-            ->filter(fn ($id) => is_string($id) && strlen($id) <= 32 && ($allowedTaskIds === null || in_array($id, $allowedTaskIds, true)))->unique()->values();
-        $tasks = LibraryTask::whereIn('task_id', $ids)->get()->keyBy('task_id');
+            ->filter(fn ($id) => is_string($id) && strlen($id) <= 32 && ($allowed === null || isset($allowed[$id])));
+        $tasks = LibraryTask::whereIn('task_id', $ids->unique()->values())->get()->keyBy('task_id');
         $total = BigDecimal::zero()->toScale(2);
         $lines = [];
         foreach ($items as $item) {
@@ -76,24 +91,21 @@ class DraftPricing
                 $flags[] = 'Invalid quantity basis';
             }
             if ($basis === 'cannot_determine' || $quantity === null) {
-                $flags[] = 'Quantity could not be determined';
+                $flags[] = self::QUANTITY_MISSING;
                 $quantity = null;
             }
-            if (! $this->strings($evidence) || $evidence === []) {
+            if (! $this->strings($evidence) || $evidence === [] || ! $this->validCitations($evidence, $sentFileNumbers)) {
                 $flags[] = 'Evidence is missing or invalid';
                 $evidence = [];
             }
             if ($task && in_array($task->task_id, LibraryTask::AMBIGUOUS, true)) {
-                $flags[] = 'Confirm unit and quantity';
+                $flags[] = self::CONFIRM_UNIT;
             }
             if ($task?->pricing_mode === 'quote_by_scope') {
                 $flags[] = 'Quote by scope: Admin rate required';
             }
             $rate = $flags === [] ? $task->bidfreq_standard_rate : null;
             $lineTotal = $rate === null ? null : self::lineTotal($quantity, $rate);
-            if ($lineTotal !== null) {
-                $total = $total->plus($lineTotal);
-            }
             $lines[] = [
                 'task_id' => $task?->task_id, 'library_version_id' => $task?->library_version_id,
                 'name' => $task?->task_name ?? (is_string($id) ? mb_substr($id, 0, 255) : 'Unmatched work item'),
@@ -107,6 +119,20 @@ class DraftPricing
         foreach ($analysis['unmatched'] as $description) {
             $lines[] = ['name' => mb_substr($description, 0, 255), 'source' => 'ai', 'evidence' => [], 'flags' => ['Unmatched work']];
         }
+        $counts = collect($lines)->whereNotNull('line_total')->countBy('task_id');
+        foreach ($lines as &$line) {
+            $amount = $line['line_total'] ?? null;
+            if ($amount === null) {
+                continue;
+            }
+            if ($counts->get($line['task_id'], 0) > 1) {
+                $line['flags'][] = self::DUPLICATE_SCOPE;
+                $line['rate'] = $line['line_total'] = $line['priced_on'] = null;
+            } else {
+                $total = $total->plus($amount);
+            }
+        }
+        unset($line);
 
         return [
             'draft' => ['analysis' => $analysis, 'total' => (string) $total, 'over_nte' => $repair->nte !== null && $total->isGreaterThan($repair->nte)],
@@ -116,7 +142,9 @@ class DraftPricing
 
     public function manual(RepairRequest $repair, array $analysis, array $items): array
     {
-        $tasks = LibraryTask::whereIn('task_id', array_column($items, 'task_id'))->get()->keyBy('task_id');
+        $taskIds = array_column($items, 'task_id');
+        $counts = array_count_values($taskIds);
+        $tasks = LibraryTask::whereIn('task_id', array_keys($counts))->get()->keyBy('task_id');
         $total = BigDecimal::zero()->toScale(2);
         $lines = [];
         foreach ($items as $index => $item) {
@@ -132,13 +160,20 @@ class DraftPricing
                 ]);
             }
 
-            $lineTotal = self::lineTotal($item['quantity'], $rate);
-            $total = $total->plus($lineTotal);
+            $flags = in_array($task->task_id, LibraryTask::AMBIGUOUS, true) ? [self::CONFIRM_UNIT] : [];
+            if ($counts[$task->task_id] > 1) {
+                $flags[] = self::DUPLICATE_SCOPE;
+            }
+            $lineTotal = $flags === [] ? self::lineTotal($item['quantity'], $rate) : null;
+            if ($lineTotal !== null) {
+                $total = $total->plus($lineTotal);
+            }
             $lines[] = [
                 'task_id' => $task->task_id, 'library_version_id' => $task->library_version_id,
                 'name' => $task->task_name, 'unit' => $task->unit, 'quantity' => $item['quantity'], 'rate' => $rate,
-                'line_total' => (string) $lineTotal, 'priced_on' => now()->toDateString(), 'source' => 'manual',
-                'flags' => in_array($task->task_id, LibraryTask::AMBIGUOUS, true) ? ['Confirm unit and quantity'] : [],
+                'line_total' => $lineTotal === null ? null : (string) $lineTotal,
+                'priced_on' => $lineTotal === null ? null : today()->toDateString(), 'source' => 'manual',
+                'quantity_basis' => 'admin_verified', 'flags' => $flags,
                 'evidence' => [],
             ];
         }
@@ -162,7 +197,24 @@ class DraftPricing
             $value = (string) $value;
         }
 
-        return is_string($value) && preg_match('/^\d{1,8}(?:\.\d{1,6})?$/D', $value) && BigDecimal::of($value)->isPositive()
+        return is_string($value) && preg_match(self::QUANTITY_PATTERN, $value) && BigDecimal::of($value)->isPositive()
             ? $value : null;
+    }
+
+    private function validCitations(array $evidence, ?array $sentFileNumbers): bool
+    {
+        if ($sentFileNumbers === null) {
+            return true;
+        }
+        foreach ($evidence as $citation) {
+            preg_match_all('/\bAttachment\s*#(\d+)\b/i', $citation, $numbers);
+            foreach ($numbers[1] as $number) {
+                if (! in_array((int) $number, $sentFileNumbers, true)) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 }

@@ -26,10 +26,14 @@ class EstimateDisplay
     public static function reviewFlag(string $flag): array
     {
         return match ($flag) {
-            'Unmatched Library task', 'Unmatched work' => ['There is no matching Library task for this line; select one or exclude the line.', 'task_id'],
+            'Unmatched Library task', 'Unmatched work' => ['There is no matching Library task for this line. Choose a Library task, switch to a custom estimate item, or exclude the work.', 'pricing_kind'],
             'Unit does not match the Library', 'Confirm unit and quantity' => ['Confirm the Library unit and check the quantity before saving.', 'confirmed'],
             'Invalid quantity basis', 'Quantity could not be determined' => ['The quantity needs verification; check the evidence and enter the correct quantity.', 'quantity'],
+            EstimateReview::RESTORED_LINE => ['Check the restored item’s unit, quantity, and rate before sending.', 'confirmed'],
             'Quote by scope: Admin rate required' => ['This task is priced by scope; enter the Admin quote rate.', 'rate'],
+            'Custom line: Admin rate required' => ['Enter the unit rate for this custom item.', 'rate'],
+            DraftPricing::MEASUREMENTS_CHANGED => ['Measurements changed. Verify the quantity and confirm the line before release.', 'confirmed'],
+            DraftPricing::DUPLICATE_SCOPE => ['This work appears more than once. Enter distinct scopes or exclude the duplicate.', 'scope'],
             'Evidence is missing or invalid' => ['This line needs support from the submitted evidence; review it before saving.', 'evidence'],
             default => [rtrim($flag, '.').'; review the Library task before saving.', 'task_id'],
         };

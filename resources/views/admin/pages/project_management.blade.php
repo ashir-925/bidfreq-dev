@@ -29,8 +29,9 @@
 <button class="btn btn--primary" data-loading-text="Saving walkthrough…">Save walkthrough</button><p role="status" aria-live="polite" data-upload-feedback></p>
 </form></div></section>
 @endif
-<section class="sec"><div class="sec__head"><h2 class="sec__title">Project history</h2></div><div class="sec__body">
+<section class="sec" id="project-history"><div class="sec__head"><h2 class="sec__title">Project history</h2></div><div class="sec__body">
 @forelse ($events as $event)<p><strong>{{ Str::headline($event->action) }}</strong> · {{ $event->created_at->format('M j, Y g:i A') }}@if (is_string($event->details['after'] ?? null)) · {{ Str::headline($event->details['after']) }}@endif</p>
 @empty<p>No history has been recorded.</p>@endforelse
+@include('admin.library.pagination', ['pages' => $events])
 </div></section>
 

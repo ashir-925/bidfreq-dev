@@ -8,7 +8,6 @@
             row.querySelectorAll('[data-field]').forEach((field) => {
                 field.name = 'lines[' + index + '][' + field.dataset.field + ']';
             });
-            row.querySelector('[data-remove]').disabled = list.children.length === 1;
         });
         addButton.disabled = list.children.length >= 100;
     }
@@ -32,5 +31,4 @@
     }
 
     addButton.addEventListener('click', add);
-    add();
 })();

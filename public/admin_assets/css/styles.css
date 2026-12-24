@@ -3368,6 +3368,8 @@ img.photo-tile__img { display: block; object-fit: cover; }
 .review-line-details > td { background: var(--n-50); }
 .review-line-fields { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: var(--s-3); }
 .review-line-fields .form-group { min-width: 0; margin: 0; }
+.review-line-fields [data-show-pricing][hidden],
+.review-line-fields [data-exclusion-fields][hidden] { display: none; }
 .review-line-fields .review-picker { margin-top: 0; }
 .review-line-help, .review-line-checks { grid-column: 1 / -1; }
 .review-line-help:empty { display: none; }

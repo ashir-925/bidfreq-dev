@@ -7,8 +7,9 @@ use App\Models\LibraryTask;
 use App\Models\Project;
 use App\Models\ProjectFile;
 use App\Models\RepairRequest;
-use Brick\Math\BigDecimal;
+use App\Services\ProjectFinance;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
@@ -54,7 +55,7 @@ class ProjectController extends Controller
         ]);
     }
 
-    public function show(Request $request, ?Project $project = null)
+    public function show(Request $request, ProjectFinance $finance, ?Project $project = null)
     {
         $staff = $request->routeIs('admin.*');
         if (! $project?->exists) {
@@ -65,20 +66,26 @@ class ProjectController extends Controller
         if ($staff) {
             $project->load(['customer', 'estimator']);
         }
-        $orders = $project->changeOrders()->when(! $staff, fn ($query) => $query->where('status', 'approved'))->get();
-        $extras = $orders->where('status', 'approved')->reduce(fn ($total, $order) => $total->plus($order->total), BigDecimal::zero());
+        [$orders, $financial, $invoices] = DB::transaction(function () use ($project, $staff, $finance) {
+            $orders = $project->changeOrders()->when(! $staff, fn ($query) => $query->where('status', 'approved'))->get();
+            $project->setRelation('changeOrders', $orders);
+            $financial = $finance->snapshot($project);
+            $invoices = $project->invoices()->when(! $staff, fn ($query) => $query->where('status', 'sent'))
+                ->with('payments')->paginate(10, ['*'], 'invoice_page')->withQueryString()->fragment('project-billing');
+
+            return [$orders, $financial, $invoices];
+        });
         $reports = $project->reports()->with('files')->paginate(10)->withQueryString();
 
         return view($staff ? 'admin.pages.project_detail' : 'front.pages.project_detail', [
             'project' => $project, 'staff' => $staff, 'orders' => $orders,
-            'invoices' => $project->invoices()->when(! $staff, fn ($query) => $query->where('status', 'sent'))->with('payments')->get(),
-            'original' => $project->release->snapshot['total'],
-            'extras' => (string) $extras,
-            'combined' => (string) $extras->plus($project->release->snapshot['total']),
+            'invoices' => $invoices, 'financial' => $financial,
+            'editAllocations' => $staff ? $invoices->getCollection()->where('status', 'draft')
+                ->mapWithKeys(fn ($invoice) => [$invoice->id => $finance->invoiceAvailable($financial['sources'], $invoice)]) : collect(),
             'reports' => $reports,
             'reportOptions' => $staff ? $project->reports()->get(['id', 'report_date']) : collect(),
             'documents' => $project->files()->whereNull('project_daily_report_id')->get(),
-            'events' => $staff ? $project->events()->limit(25)->get() : collect(),
+            'events' => $staff ? $project->events()->paginate(15, ['*'], 'events_page')->withQueryString()->fragment('project-history') : collect(),
             'estimators' => $staff ? Estimator::where('active', true)->orderBy('name')->get() : collect(),
             'tasks' => $staff ? LibraryTask::orderBy('task_name')->get(['task_id', 'task_name', 'unit', 'bidfreq_standard_rate']) : collect(),
         ]);

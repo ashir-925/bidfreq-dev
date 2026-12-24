@@ -4,138 +4,214 @@ namespace App\Services\Estimates;
 
 use App\Jobs\SendRepairRequestNotice;
 use App\Models\LibraryTask;
+use App\Models\Project;
 use App\Models\RepairDraft;
+use App\Models\RepairDraftLine;
 use App\Models\RepairEstimateRelease;
 use App\Models\RepairRequest;
 use App\Models\User;
+use App\Services\Library\PricingLibrary;
+use App\Support\EstimateLog;
 use Brick\Math\BigDecimal;
-
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 class EstimateReview
 {
-    public function save(RepairRequest $repair, User $staff, array $input): void
+    public function __construct(private ReviewPricing $pricing, private PricingLibrary $library) {}
+
+    public const EDITABLE = ['draft', 'under_review', 'revision_requested', 'ai_failed'];
+    public const RESTORED_LINE = 'Restored line: Verify the unit and quantity';
+    public const EXCLUSION_REASONS = [
+        'duplicate' => 'Duplicate work',
+        'outside_scope' => 'Outside the current scope',
+        'customer_declined' => 'Customer declined this work',
+        'included_elsewhere' => 'Already included in another estimate line',
+        'insufficient_evidence' => 'Insufficient evidence',
+        'incorrect_ai' => 'Incorrect AI suggestion',
+        'other' => 'Other',
+    ];
+
+    public function save(RepairRequest $repair, User $staff, array $input): array
     {
-        DB::transaction(function () use ($repair, $staff, $input) {
+        Gate::forUser($staff)->authorize('manage', RepairRequest::class);
+        $started = hrtime(true);
+        $saved = DB::transaction(function () use ($repair, $staff, $input) {
             $repair = RepairRequest::lockForUpdate()->findOrFail($repair->id);
             $draft = $this->editableDraft($repair, (int) $input['review_version']);
-            $oldLines = $draft->lines->keyBy('id');
-            $selected = collect($input['lines'])->reject(fn ($line) => ! empty($line['exclude']))->pluck('task_id')->filter();
-            $tasks = LibraryTask::whereIn('task_id', $selected)->get()->keyBy('task_id');
             $before = ['analysis' => $draft->analysis, 'total' => $draft->total, 'lines' => $draft->lines->toArray()];
-            $lines = [];
-            $used = [];
-            $total = BigDecimal::zero()->toScale(2);
-            foreach ($input['lines'] as $i => $row) {
-                $id = $row['line_id'] ?? null;
-                $previous = $id === null ? null : $oldLines->get($id);
-                if ($id !== null && (! $previous || isset($used[$id]))) {
-                    $this->invalid("lines.{$i}.task_id", 'This draft line is invalid or duplicated. Reload the estimate.');
-                }
-                if ($id !== null) {
-                    $used[$id] = true;
-                }
-                if (! empty($row['exclude'])) {
-                    continue;
-                }
+            $priced = $this->pricing->prepare($draft, $input['lines'] ?? [], $staff);
+            $analysis = $this->analysis($repair, $draft, $input);
 
-                $task = $tasks->get($row['task_id'] ?? '');
-                if (! $task || empty($row['quantity']) || ! BigDecimal::of($row['quantity'])->isPositive()) {
-                    $this->invalid("lines.{$i}.task_id", 'Choose a Library task and enter a positive quantity, or mark the line excluded.');
-                }
-                $sameTask = $previous?->task_id === $task->task_id && $previous?->unit === $task->unit;
-                if (in_array($task->task_id, LibraryTask::AMBIGUOUS, true) && empty($row['confirmed'])) {
-                    $this->invalid("lines.{$i}.confirmed", 'Confirm the unit and quantity for this task.');
-                }
-
-                $fixed = $task->pricing_mode === 'fixed';
-                $original = $fixed ? ($sameTask ? ($previous->original_rate ?? $previous->rate ?? $task->bidfreq_standard_rate) : $task->bidfreq_standard_rate) : null;
-                $rate = $row['rate'] ?? ($fixed ? $original : ($sameTask ? $previous->rate : null));
-                if ($rate === null) {
-                    $this->invalid("lines.{$i}.rate", 'Enter the Admin rate for this quote-by-scope item.');
-                }
-                $override = $original !== null && ! BigDecimal::of($rate)->isEqualTo($original);
-                $reason = $row['override_reason'] ?? ($sameTask ? $previous->override_reason : null);
-                if ($override && blank($reason)) {
-                    $this->invalid("lines.{$i}.override_reason", 'Enter a written reason for the rate override.');
-                }
-
-                $lineTotal = DraftPricing::lineTotal($row['quantity'], $rate);
-                $total = $total->plus($lineTotal);
-                $lines[] = [
-                    'task_id' => $task->task_id, 'library_version_id' => $sameTask && $previous->rate !== null ? $previous->library_version_id : $task->library_version_id,
-                    'name' => $sameTask ? $previous->name : $task->task_name, 'unit' => $task->unit,
-                    'quantity' => $row['quantity'], 'rate' => (string) $rate, 'line_total' => (string) $lineTotal,
-                    'original_rate' => $override ? (string) $original : null, 'override_reason' => $override ? $reason : null,
-                    'priced_on' => now()->toDateString(), 'source' => 'manual',
-                    'evidence' => $sameTask ? $previous->evidence : [], 'flags' => [],
-                ];
-            }
-            if (count($used) !== $oldLines->count()) {
-                $this->invalid('lines', 'Review or explicitly exclude each existing line.');
-            }
-            if ($lines === []) {
-                $this->invalid('lines', 'Keep at least one priced line in the estimate.');
-            }
-
-            $analysis = array_replace($draft->analysis, Arr::only($input, ['complaint', 'cause', 'correction', 'complications']), [
-                'assumptions' => $this->notes($input['assumptions'] ?? null),
-                'exclusions' => $this->notes($input['exclusions'] ?? null),
-                'evidence_links' => $input['evidence_links'] ?? [],
-            ]);
             $draft->update([
-                'analysis' => $analysis, 'total' => (string) $total,
-                'over_nte' => $repair->nte !== null && $total->isGreaterThan($repair->nte),
+                'analysis' => $analysis, 'total' => $priced['total'],
+                'over_nte' => $repair->nte !== null && BigDecimal::of($priced['total'])->isGreaterThan($repair->nte),
                 'review_version' => $draft->review_version + 1,
             ]);
-            $draft->lines()->delete();
-            $draft->lines()->createMany($lines);
+            $customIds = [];
+            foreach ($priced['lines'] as $line) {
+                $becameCustom = $line->pricing_kind === 'custom' && (! $line->exists || $line->getOriginal('pricing_kind') !== 'custom');
+                if (! $line->exists || $line->isDirty()) {
+                    $draft->lines()->save($line);
+                }
+                if ($becameCustom) {
+                    $customIds[] = $line->id;
+                    $repair->events()->create(['user_id' => $staff->id, 'action' => 'custom_line_created', 'details' => [
+                        'line_id' => $line->id, 'line' => $line->toArray(),
+                    ]]);
+                }
+            }
+            foreach ($priced['removed'] as ['line' => $line, 'reason' => $reason, 'note' => $note]) {
+                $event = $repair->events()->create(['user_id' => $staff->id, 'action' => 'line_excluded', 'details' => [
+                    'line_id' => $line->id, 'reason' => $reason, 'note' => $note, 'line' => $line->toArray(),
+                ]]);
+                $line->forceFill(['exclusion_event_id' => $event->id, 'publish_requested' => false])->save();
+            }
             $repair->events()->create(['user_id' => $staff->id, 'action' => 'edited', 'details' => [
                 'note' => $input['review_note'], 'before' => $before,
-                'after' => ['analysis' => $analysis, 'total' => (string) $total, 'lines' => $lines],
+                'after' => ['analysis' => $analysis, 'total' => $priced['total'], 'lines' => collect($priced['lines'])->toArray()],
+                'excluded_line_ids' => collect($priced['removed'])->pluck('line.id')->all(),
+                'review_version' => $draft->review_version,
             ]]);
-        });
+
+            return [
+                'review_version' => $draft->review_version,
+                'publish_ids' => collect($priced['publish'])->pluck('id')->all(),
+                'custom_ids' => $customIds,
+                'line_count' => count($priced['lines']),
+                'unresolved_count' => collect($priced['lines'])->whereNull('line_total')->count(),
+            ];
+        }, 3);
+
+        EstimateLog::record('info', 'estimate.review.saved', [
+            'repair_request_id' => $repair->id, 'user_id' => $staff->id, 'review_version' => $saved['review_version'],
+            'outcome' => 'succeeded', 'priced_line_count' => $saved['line_count'] - $saved['unresolved_count'],
+            'unresolved_count' => $saved['unresolved_count'], 'custom_line_ids' => $saved['custom_ids'],
+        ], $started);
+
+        return $saved;
     }
 
-    public function release(RepairRequest $repair, User $staff, int $expected): RepairEstimateRelease
+    public function restoreLine(RepairRequest $repair, User $staff, int $lineId, int $expected): void
     {
-        return DB::transaction(function () use ($repair, $staff, $expected) {
+        Gate::forUser($staff)->authorize('manage', RepairRequest::class);
+
+        DB::transaction(function () use ($repair, $staff, $lineId, $expected) {
             $repair = RepairRequest::lockForUpdate()->findOrFail($repair->id);
             $draft = $this->editableDraft($repair, $expected);
-            if ($draft->lines->isEmpty() || $draft->lines->contains(fn ($line) => $line->line_total === null || $line->flags !== [])) {
-                $this->invalid('approval', 'Resolve or explicitly exclude all flagged and unpriced lines before release.');
+            $line = $draft->excludedLines()->whereKey($lineId)->firstOrFail();
+            $repair->events()->create(['user_id' => $staff->id, 'action' => 'line_restored', 'details' => [
+                'line_id' => $line->id, 'exclusion_event_id' => $line->exclusion_event_id, 'line' => $line->toArray(),
+            ]]);
+            $line->forceFill([
+                'exclusion_event_id' => null, 'publish_requested' => false, 'line_total' => null,
+                'quantity_basis' => null, 'flags' => array_values(array_unique([...$line->flags, self::RESTORED_LINE])),
+            ])->save();
+            $draft->increment('review_version');
+        }, 3);
+    }
+
+    public function publishCustomLine(RepairRequest $repair, User $staff, int $lineId, int $expected): LibraryTask
+    {
+        Gate::forUser($staff)->authorize('manage', RepairRequest::class);
+        Gate::forUser($staff)->authorize('manage', LibraryTask::class);
+        $started = hrtime(true);
+        [$task, $created] = DB::transaction(function () use ($repair, $staff, $lineId, $expected) {
+            $repair = RepairRequest::lockForUpdate()->findOrFail($repair->id);
+            $draft = $repair->draft()->firstOrFail();
+            $line = $draft->lines()->whereKey($lineId)->firstOrFail();
+            if ($line->pricing_kind !== 'custom') {
+                $this->invalid('publish', 'Only an Admin custom line can be published here.');
             }
+            if ($line->published_task_id !== null) {
+                return [LibraryTask::findOrFail($line->published_task_id), false];
+            }
+            if ($draft->review_version !== $expected) {
+                $this->invalid('publish', 'The saved review has changed. Reload it before publishing.');
+            }
+            if ($line->line_total === null || $line->flags !== []) {
+                $this->invalid('publish', 'Resolve this custom line and save it before publishing.');
+            }
+
+            $task = $this->library->publishEstimateTask($line, $staff);
+            $line->forceFill([
+                'published_task_id' => $task->task_id, 'published_by' => $staff->id, 'publish_requested' => false,
+            ])->save();
+            $repair->events()->create(['user_id' => $staff->id, 'action' => 'custom_line_published', 'details' => [
+                'line_id' => $line->id, 'task_id' => $task->task_id, 'library_version_id' => $task->library_version_id,
+            ]]);
+
+            return [$task, true];
+        }, 3);
+        EstimateLog::record('info', 'estimate.library.published', [
+            'repair_request_id' => $repair->id, 'user_id' => $staff->id, 'line_id' => $lineId,
+            'task_id' => $task->task_id, 'outcome' => $created ? 'created' : 'already_published',
+        ], $started);
+
+        return $task;
+    }
+
+    public function release(RepairRequest $repair, User $staff, int $expected, ?array $submitted = null): RepairEstimateRelease
+    {
+        Gate::forUser($staff)->authorize('manage', RepairRequest::class);
+        $started = hrtime(true);
+        $release = DB::transaction(function () use ($repair, $staff, $expected, $submitted) {
+            $repair = RepairRequest::lockForUpdate()->findOrFail($repair->id);
+            $draft = $this->editableDraft($repair, $expected);
+            if ($submitted !== null) {
+                $this->ensureSaved($repair, $draft, $staff, $submitted);
+            }
+            $this->assertReleaseable($draft);
+
             $prior = $repair->releases()->max('version') ?? 0;
-            if ($repair->status === 'revision_requested' && $draft->review_version <= ($repair->currentRelease?->snapshot['review_version'] ?? 0)) {
+            if ($prior && $draft->review_version <= ($repair->currentRelease?->snapshot['review_version'] ?? 0)) {
                 $this->invalid('approval', 'Save the revised estimate before releasing a new version.');
             }
 
             $snapshot = [
                 'number' => $repair->number(), 'review_version' => $draft->review_version,
                 'address' => "{$repair->street_address}, {$repair->city}, {$repair->state} {$repair->zip}",
-                'total' => $draft->total, 'analysis' => Arr::only($draft->analysis, ['complaint', 'cause', 'correction', 'complications', 'assumptions', 'exclusions']),
-                'lines' => $draft->lines->map(fn ($line) => $line->only(['name', 'unit', 'quantity', 'rate', 'line_total', 'task_id', 'library_version_id', 'priced_on', 'source', 'original_rate', 'override_reason']))->all(),
+                'total' => $draft->total,
+                'nte' => $repair->nte,
+                'over_nte' => $repair->nte === null ? null : BigDecimal::of($draft->total)->isGreaterThan($repair->nte),
+                'analysis' => Arr::only($draft->analysis, [...DraftPricing::FINDINGS, 'assumptions', 'exclusions']),
+                'lines' => $draft->lines->map(fn (RepairDraftLine $line) => $line->only([
+                    'name', 'unit', 'scope', 'quantity', 'rate', 'line_total', 'task_id', 'library_version_id',
+                    'priced_on', 'source', 'original_rate', 'override_reason', 'pricing_kind',
+                ]))->all(),
             ];
             $release = $repair->releases()->create([
                 'approved_by' => $staff->id, 'version' => $prior + 1, 'snapshot' => $snapshot,
             ]);
             $repair->update(['status' => 'approved']);
-            $repair->events()->create(['user_id' => $staff->id, 'action' => 'released', 'details' => ['version' => $release->version]]);
+            $repair->events()->create(['user_id' => $staff->id, 'action' => 'released', 'details' => [
+                'version' => $release->version, 'review_version' => $draft->review_version,
+            ]]);
             SendRepairRequestNotice::dispatch($repair->id, $prior ? 'revised' : 'ready', $repair->user_id, $release->id)
                 ->onConnection(config('estimate_requests.queue_connection'));
 
             return $release;
-        });
+        }, 3);
+
+        EstimateLog::record('info', 'estimate.review.released', [
+            'repair_request_id' => $repair->id, 'user_id' => $staff->id, 'review_version' => $expected,
+            'release_version' => $release->version, 'outcome' => 'succeeded',
+        ], $started);
+
+        return $release;
     }
 
     public function decide(RepairRequest $repair, User $customer, array $input): void
     {
-        DB::transaction(function () use ($repair, $customer, $input) {
+        $started = hrtime(true);
+        $decision = DB::transaction(function () use ($repair, $customer, $input) {
             $repair = RepairRequest::lockForUpdate()->findOrFail($repair->id);
+            abort_unless($repair->user_id === $customer->id, 403);
             $release = $repair->currentRelease;
-            if ($repair->status !== 'approved' || ! $release || $release->id !== $input['release_id'] || $release->decided_at !== null) {
+            if ($repair->status !== 'approved' || ! $release || $release->id !== (int) $input['release_id'] || $release->decided_at !== null) {
                 $this->invalid('decision', 'This estimate version is no longer available for a decision.');
             }
             $status = match ($input['decision']) {
@@ -143,38 +219,116 @@ class EstimateReview
                 'reject' => 'customer_rejected',
                 'revise' => 'revision_requested',
             };
-
             $release->update([
-                'decision' => $input['decision'], 'decided_by' => $customer->id, 'decided_at' => now(),
+                'decided_by' => $customer->id, 'decision' => $input['decision'], 'decided_at' => now(),
                 'customer_comment' => $input['comment'] ?? null,
             ]);
             $repair->update(['status' => $status]);
+            $project = null;
             if ($status === 'customer_approved') {
-                $project = \App\Models\Project::create([
-                    'reference' => (string) \Illuminate\Support\Str::uuid(),
-                    'user_id' => $repair->user_id,
-                    'repair_request_id' => $repair->id,
-                    'repair_estimate_release_id' => $release->id,
-                    'address' => $release->snapshot['address'],
-                    'status' => 'scheduled',
+                $project = Project::create([
+                    'reference' => (string) Str::uuid(), 'user_id' => $repair->user_id,
+                    'repair_request_id' => $repair->id, 'repair_estimate_release_id' => $release->id,
+                    'address' => $release->snapshot['address'], 'status' => 'scheduled',
                 ]);
                 $project->events()->create([
                     'user_id' => $customer->id, 'action' => 'project_created',
                     'details' => ['after' => ['status' => 'scheduled', 'release_id' => $release->id]],
                 ]);
             }
-            $repair->events()->create(['user_id' => $customer->id, 'action' => $status, 'details' => ['version' => $release->version, 'signature' => $input['decision'] === 'approve' ? $input['signature'] : null]]);
-        });
+            $repair->events()->create([
+                'user_id' => $customer->id, 'action' => $status,
+                'details' => ['version' => $release->version, 'signature' => $input['decision'] === 'approve' ? $input['signature'] : null],
+            ]);
+
+            return ['status' => $status, 'release_version' => $release->version, 'project_id' => $project?->id];
+        }, 3);
+
+        EstimateLog::record('info', 'estimate.customer.decision', [
+            'repair_request_id' => $repair->id, 'user_id' => $customer->id, 'outcome' => 'succeeded',
+        ] + $decision, $started);
     }
 
     private function editableDraft(RepairRequest $repair, int $expected): RepairDraft
     {
         $draft = $repair->draft()->with('lines')->first();
-        if (! $draft || ! in_array($repair->status, ['draft', 'under_review', 'revision_requested'], true) || $draft->review_version !== $expected) {
-            $this->invalid('approval', 'This draft has changed or is unavailable. Reload the review page.');
+        if (! $draft || ! in_array($repair->status, self::EDITABLE, true) || $draft->review_version !== $expected) {
+            $this->invalid('review_version', 'This review has changed or is no longer editable. Reload before continuing.');
         }
 
         return $draft;
+    }
+
+    private function analysis(RepairRequest $repair, RepairDraft $draft, array $input): array
+    {
+        $analysis = array_replace($draft->analysis, Arr::only($input, DraftPricing::FINDINGS));
+        foreach (['assumptions', 'exclusions'] as $field) {
+            $analysis[$field] = array_key_exists($field, $input) ? $this->notes($input[$field]) : ($analysis[$field] ?? []);
+        }
+
+        $links = $input['evidence_links'] ?? (isset($input['review_form']) ? [] : ($analysis['evidence_links'] ?? []));
+        $allIds = collect($links)->flatten()->map(fn ($id) => (int) $id)->unique()->all();
+        $owned = $allIds === [] ? [] : $repair->files()->whereIn('id', $allIds)->pluck('id')->flip()->all();
+        foreach ($links as $field => $ids) {
+            foreach ($ids as $index => $id) {
+                if (! isset($owned[$id])) {
+                    $this->invalid("evidence_links.$field.$index", 'Choose evidence submitted for this request.');
+                }
+            }
+        }
+        $analysis['evidence_links'] = array_map(fn ($ids) => array_values(array_unique(array_map('intval', $ids))), $links);
+
+        return $analysis;
+    }
+
+    private function orderedLinks(array $links): array
+    {
+        foreach (DraftPricing::FINDINGS as $field) {
+            $links[$field] = array_values(array_unique(array_map('intval', $links[$field] ?? [])));
+            sort($links[$field], SORT_NUMERIC);
+        }
+
+        return $links;
+    }
+
+    private function ensureSaved(RepairRequest $repair, RepairDraft $draft, User $staff, array $input): void
+    {
+        $priced = $this->pricing->prepare($draft, $input['lines'] ?? [], $staff);
+        $analysis = $this->analysis($repair, $draft, $input);
+        $analysis['evidence_links'] = $this->orderedLinks($analysis['evidence_links']);
+        $previous = $draft->analysis;
+        $previous['evidence_links'] = $this->orderedLinks($previous['evidence_links'] ?? []);
+        if (filled($input['review_note'] ?? null) || $priced['removed'] !== [] || $priced['publish'] !== []
+            || $analysis != $previous + ['assumptions' => [], 'exclusions' => []]
+            || collect($priced['lines'])->contains(fn (RepairDraftLine $line) => ! $line->exists || $line->isDirty())) {
+            $this->invalid('approval', 'Save your current review changes before verifying and sending the estimate.');
+        }
+    }
+
+    private function assertReleaseable(RepairDraft $draft): void
+    {
+        foreach (DraftPricing::FINDINGS as $finding) {
+            if (blank($draft->analysis[$finding] ?? null)) {
+                $this->invalid('approval', 'Complete all four assessment findings before release.');
+            }
+        }
+
+        $total = BigDecimal::zero()->toScale(2);
+        foreach ($draft->lines as $line) {
+            $custom = $line->pricing_kind === 'custom';
+            $missingSource = $custom ? ($line->task_id !== null || $line->created_by === null)
+                : ($line->task_id === null || $line->library_version_id === null);
+            if ($missingSource || $line->line_total === null || $line->flags !== [] || blank($line->unit)
+                || $line->quantity === null || ! BigDecimal::of($line->quantity)->isPositive()
+                || $line->rate === null || BigDecimal::of($line->rate)->isNegative()
+                || ! DraftPricing::lineTotal($line->quantity, $line->rate)->isEqualTo($line->line_total)) {
+                $this->invalid('approval', 'Resolve or explicitly exclude all flagged and unpriced lines before release.');
+            }
+            $total = $total->plus($line->line_total);
+        }
+        if ($draft->lines->isEmpty() || ! $total->isEqualTo($draft->total)) {
+            $this->invalid('approval', 'Save at least one valid priced line and a reconciled total before release.');
+        }
     }
 
     private function invalid(string $field, string $message): never

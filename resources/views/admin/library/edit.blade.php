@@ -30,7 +30,8 @@
                     @else
                         <input class="input" id="{{ $field }}" name="{{ $field }}"
                             type="{{ in_array($field, ['effective_date', 'last_updated'], true) ? 'date' : 'text' }}"
-                            value="{{ is_scalar($previous) ? $previous : '' }}" required>
+                            value="{{ is_scalar($previous) ? $previous : '' }}"
+                            @required(! \App\Services\Library\LibraryFormat::isEstimateTask($task->task_id) || ! in_array($field, \App\Services\Library\LibraryFormat::REFERENCE_FIELDS, true))>
                     @endif
                     @include('shared.auth-field-error', ['name' => $field])
                 </div>
