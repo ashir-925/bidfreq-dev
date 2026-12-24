@@ -2,15 +2,15 @@
 
 return [
     'admin' => [
-        'first_name' => env('ADMIN_FIRST_NAME'),
-        'last_name' => env('ADMIN_LAST_NAME'),
-        'email' => env('ADMIN_EMAIL'),
-        'password' => env('ADMIN_PASSWORD'),
+        'first_name' => "Admin",
+        'last_name' => "Admin",
+        'email' => "admin@mail.com",
+        'password' => "Admin@123",
     ],
     'super_admin' => [
-        'first_name' => env('SUPER_ADMIN_FIRST_NAME'),
-        'last_name' => env('SUPER_ADMIN_LAST_NAME'),
-        'email' => env('SUPER_ADMIN_EMAIL'),
-        'password' => env('SUPER_ADMIN_PASSWORD'),
+        'first_name' => "Super",
+        'last_name' => "Admin",
+        'email' => "super.admin@yopmail.com",
+        'password' => "Admin#123",
     ],
 ];

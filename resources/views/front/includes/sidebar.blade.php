@@ -75,11 +75,12 @@
             </nav>
 
             <div class="sidebar__footer">
-                <div class="user-chip">
-                    <div class="avatar avatar--sm">JD</div>
+                @php($customerAccount = auth()->user())
+                <div class="user-chip user-chip--account">
+                    @include('front.includes.profile_avatar', ['avatarAccount' => $customerAccount, 'avatarClass' => 'avatar--sm'])
                     <div class="user-chip__meta">
-                        <span class="user-chip__name">{{ auth()->user()->name }}</span>
-                        <span class="user-chip__role">{{ auth()->user()->company_name ?? 'Customer' }}</span>
+                        <span class="user-chip__name" title="{{ $customerAccount->name }}">{{ $customerAccount->name }}</span>
+                        <span class="user-chip__role">{{ $customerAccount->company_name ?? 'Customer' }}</span>
                     </div>
                 </div>
             </div>

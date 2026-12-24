@@ -470,6 +470,18 @@ small, .text-sm { font-size: var(--fs-sm); }
 .user-chip__name { font-size: var(--fs-sm); font-weight: var(--fw-semibold); color: var(--text-strong); }
 .user-chip__role { font-size: 11px; color: var(--text-muted); }
 
+.user-chip--account { min-width: 0; cursor: default; }
+.user-chip--account .user-chip__meta { min-width: 0; }
+.user-chip--account :is(.user-chip__name, .user-chip__role) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.topbar .user-chip--account { max-width: min(210px, 40vw); }
+.sidebar__footer .user-chip--account:hover { background: var(--bg-sidebar-hover); }
+.sidebar__footer .user-chip--account .user-chip__name { color: var(--text-invert); }
+.sidebar__footer .user-chip--account .user-chip__role { color: var(--text-sidebar-muted); }
+
 /* ============================================================================
    7. AVATARS
    ============================================================================ */
@@ -1451,6 +1463,3 @@ table.table {
   .app-content { padding: 0; }
   .card { box-shadow: none; border-color: var(--n-300); }
 }
-
-
-

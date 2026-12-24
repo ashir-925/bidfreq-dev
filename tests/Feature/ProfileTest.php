@@ -5,7 +5,8 @@ namespace Tests\Feature;
 use App\Models\User;
 use Illuminate\Auth\Notifications\VerifyEmail;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\{DB, Hash, Notification};
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\{DB, Hash, Notification, Storage};
 use Tests\TestCase;
 
 class ProfileTest extends TestCase
@@ -74,6 +75,70 @@ class ProfileTest extends TestCase
         $this->flushSession();
         $this->actingAs($customer)->get($photo)->assertForbidden();
         $this->patch($upload)->assertForbidden();
+    }
+
+    public function test_customer_can_upload_and_replace_a_private_photo_from_user_details(): void
+    {
+        $disk = Storage::fake('local');
+        $customer = User::factory()->create(['first_name' => 'Morgan', 'last_name' => 'Lane']);
+        $other = User::factory()->create();
+        $profile = route('profile');
+        $upload = route('profile.update');
+        $photo = route('profile.photo');
+        $source = 'src="'.$photo.'"';
+        $details = [
+            'first_name' => 'Morgan',
+            'last_name' => 'Lane',
+            'email' => $customer->email,
+            'phone' => $customer->phone,
+            'company_name' => 'Lane Properties',
+        ];
+
+        $this->getJson($photo)->assertUnauthorized();
+        $this->actingAs($customer)->get($profile)->assertOk()
+            ->assertSee('id="profile-general" method="POST" action="'.$upload.'" enctype="multipart/form-data"', false)
+            ->assertSee('type="file" name="photo"', false)
+            ->assertSeeText('ML')
+            ->assertDontSee($source, false);
+        $this->get($photo)->assertNotFound();
+
+        foreach ([
+            UploadedFile::fake()->create('notes.txt'),
+            UploadedFile::fake()->image('large.png')->size(2049),
+            UploadedFile::fake()->image('wide.png', 4097, 1),
+        ] as $invalidImage) {
+            $this->patchJson($upload, $details + ['photo' => $invalidImage])
+                ->assertUnprocessable()->assertJsonValidationErrors('photo');
+        }
+        $this->assertNull($customer->fresh()->profile_photo_path);
+
+        $this->post($upload, $details + ['_method' => 'PATCH', 'photo' => UploadedFile::fake()->image('photo.jpg')])
+            ->assertRedirect($profile)->assertSessionHas('status', 'Profile saved.');
+        $first = $customer->fresh()->profile_photo_path;
+        $disk->assertExists($first);
+        $this->assertSame('Lane Properties', $customer->fresh()->company_name);
+
+        $this->get($profile)->assertOk()->assertSeeInOrder([
+            'class="sidebar__footer"', $source, '<header class="topbar">', $source, 'class="profile-header"', $source,
+        ], false);
+        $this->get(route('dashboard'))->assertOk()->assertSee($source, false);
+        $image = $this->get($photo)->assertOk()->assertHeader('Content-Type', 'image/jpeg')
+            ->assertHeader('X-Content-Type-Options', 'nosniff')->assertStreamedContent($disk->get($first));
+        $this->assertStringContainsString('no-store', $image->headers->get('Cache-Control'));
+
+        $this->patch($upload, $details)->assertRedirect($profile)->assertSessionHasNoErrors();
+        $this->assertSame($first, $customer->fresh()->profile_photo_path);
+
+        $this->post($upload, $details + ['_method' => 'PATCH', 'photo' => UploadedFile::fake()->image('replacement.png')])
+            ->assertRedirect($profile)->assertSessionHasNoErrors();
+        $next = $customer->fresh()->profile_photo_path;
+        $disk->assertMissing($first);
+        $disk->assertExists($next);
+        $this->get($photo)->assertOk()->assertHeader('Content-Type', 'image/png')->assertStreamedContent($disk->get($next));
+
+        $this->flushSession();
+        $this->actingAs($other)->get($profile)->assertOk()->assertDontSee($source, false);
+        $this->get(route('profile.photo', ['user_id' => $customer->id]))->assertNotFound();
     }
 
     public function test_customer_can_revoke_their_other_database_session_only(): void

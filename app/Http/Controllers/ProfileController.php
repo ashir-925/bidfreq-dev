@@ -46,9 +46,7 @@ class ProfileController extends Controller
             'email' => ['required', 'email', 'max:255', Rule::unique('users')->ignore($user->id)],
             'company_name' => 'nullable|string|max:255',
             'current_password' => $changingEmail ? 'required|current_password' : 'nullable',
-            'photo' => $request->routeIs('admin.profile.update')
-                ? ['nullable', 'file', 'image', 'mimetypes:image/jpeg,image/png,image/webp', 'max:2048', 'dimensions:max_width=4096,max_height=4096']
-                : ['prohibited'],
+            'photo' => ['nullable', 'file', 'image', 'mimetypes:image/jpeg,image/png,image/webp', 'max:2048', 'dimensions:max_width=4096,max_height=4096'],
         ]);
         $photo = $data['photo'] ?? null;
         unset($data['current_password'], $data['photo']);
@@ -62,7 +60,8 @@ class ProfileController extends Controller
         $path = null;
         try {
             if ($photo) {
-                $path = $photo->store('admin-profile-photos/'.$user->id, 'local');
+                $directory = $user->role === 'customer' ? 'profile-photos' : 'admin-profile-photos';
+                $path = $photo->store($directory.'/'.$user->id, 'local');
                 if (! $path) {
                     throw new \RuntimeException('Could not write the profile photo.');
                 }

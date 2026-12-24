@@ -20,11 +20,11 @@
           <span class="icon-btn__dot"></span>
         </a>
         <div class="divider--vertical"></div>
-        <div class="user-chip">
-          <div class="avatar avatar--sm">JD</div>
+        @php($customerAccount = auth()->user())
+        <div class="user-chip user-chip--account">
+          @include('front.includes.profile_avatar', ['avatarAccount' => $customerAccount, 'avatarClass' => 'avatar--sm'])
           <div class="user-chip__meta">
-            <span class="user-chip__name">{{ auth()->user()->name }}</span>
-           
+            <span class="user-chip__name" title="{{ $customerAccount->name }}">{{ $customerAccount->name }}</span>
           </div>
         </div>
       </div>
