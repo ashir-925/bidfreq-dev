@@ -1,7 +1,8 @@
 @extends('admin.layout.app')
 @section('title', 'Review & Verify Estimate · BidFreq')
+@section('workspace', 'enabled')
 @section('content')
-<main class="app-content">
+<main class="app-content workspace-page workspace-review">
     <nav class="breadcrumbs" aria-label="Breadcrumb"><a href="{{ route('admin.dashboard') }}">Console</a><span class="breadcrumbs__sep">/</span><a href="{{ route('admin.estimates') }}">Estimate Queue</a><span class="breadcrumbs__sep">/</span><span class="breadcrumbs__current">{{ $repair?->number() ?? 'Review & Verify' }}</span></nav>
     <header class="page-header">
         <div class="page-header__text"><h1 class="page-header__title">Review &amp; Verify Estimate</h1>
@@ -19,6 +20,16 @@
         @php($attachmentNumbers = $repair->files->values()->mapWithKeys(fn ($file, $index) => [$file->id => $index + 1]))
         @php($editable = $draft && in_array($repair->status, \App\Services\Estimates\EstimateReview::EDITABLE, true))
         @php($oldRows = collect(old('lines', []))->filter(fn ($row) => is_array($row)))
+        @php($unresolvedCount = $draft?->lines->filter(fn ($line) => $line->line_total === null || filled($line->flags))->count() ?? 0)
+        <nav class="workspace-links" aria-label="Estimate sections">
+            @if ($draft)
+                <a class="btn btn--secondary btn--sm" href="#estimate-pricing">Pricing</a>
+                <a class="btn btn--secondary btn--sm" href="#estimate-assessment">Assessment</a>
+            @endif
+            <a class="btn btn--secondary btn--sm" href="#submitted-evidence">Submitted evidence</a>
+            @if ($draft)<a class="btn btn--secondary btn--sm" href="#review-decision">Release decision</a>@endif
+            @if ($auditEvents->isNotEmpty() || $repair->attempts->isNotEmpty())<a class="btn btn--ghost btn--sm" href="#estimate-audit">Audit history</a>@endif
+        </nav>
         <div class="review-grid">
             <div class="review-main">
                 <section class="rev-header">
@@ -82,29 +93,42 @@
                             @if ($editable)
                                 <div class="diff-banner"><div class="diff-banner__icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 11v5m0-8h.01"/></svg></div><div class="diff-banner__text"><strong>{{ isset($draft->analysis['confidence']) ? 'You are editing the AI-generated draft.' : 'You are editing the estimate draft.' }}</strong> Saved changes are recorded in the audit log.</div></div>
                             @endif
-                            <div class="trade-group">
+                            <article class="trade-group" id="estimate-pricing">
                                 <div class="trade-group__head">
                                     <div class="trade-group__title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>{{ collect($repair->descriptions)->pluck('trade')->unique()->implode(' / ') }}</div>
                                     <div class="trade-group__total">{{ \App\Services\Estimates\EstimateDisplay::currency($draft->total) }}</div>
                                 </div>
-                            <div class="table-scroll"><table class="line-items review-line-items">
+                            <div class="table-scroll"><table class="line-items review-line-items" aria-label="Estimate pricing lines">
                                 <thead><tr><th>Description</th><th>Qty / unit</th><th class="num">Unit rate</th><th class="num">Total</th><th>Line actions</th></tr></thead>
                                 <tbody id="review-lines">
                                     @foreach ($draft->lines as $i => $line)
                                         @php($snapshot = $librarySnapshots->get($line->task_id.':'.$line->library_version_id))
-                                        <tr @class(['line-item-edited' => $line->override_reason || old("lines.$i.exclude")])>
+                                        <tr @class(['workspace-review__line', 'line-item-edited' => $line->override_reason || old("lines.$i.exclude")])>
                                             <td class="desc">
                                                 <strong>{{ $line->name }}</strong>
-                                                @if ($line->task_id)<span>{{ $line->task_id }}</span>@else<span>{{ $line->pricing_kind === 'custom' ? 'Custom estimate item' : 'Needs a pricing decision' }}</span>@endif
+                                                <div class="workspace-state">
+                                                    @if ($line->pricing_kind === 'custom')
+                                                        <span class="chip chip--violet">Custom pricing</span>
+                                                    @elseif ($line->task_id)
+                                                        <span class="chip chip--blue">Library · {{ $line->task_id }}</span>
+                                                    @else
+                                                        <span class="chip chip--warning">Unmatched work</span>
+                                                    @endif
+                                                    @if ($line->quantity === null)
+                                                        <span class="chip chip--warning">Quantity unresolved</span>
+                                                    @elseif ($line->line_total !== null && $line->flags === [])
+                                                        <span class="chip chip--success">{{ $line->quantity_basis === 'admin_verified' ? 'Confirmed' : 'Priced' }}</span>
+                                                    @endif
+                                                </div>
                                                 @if ($line->scope)<span>{{ $line->scope }}</span>@endif
                                                 @foreach ($line->flags ?? [] as $flag)
                                                     @php([$message, $target] = \App\Services\Estimates\EstimateDisplay::reviewFlag($flag))
                                                     <div class="flag flag--warning review-line-flag"><span class="flag__body">{{ $message }}</span>@if ($editable)<button type="button" class="btn btn--ghost btn--sm" data-resolve-line="{{ $target }}">Resolve</button>@endif</div>
                                                 @endforeach
                                             </td>
-                                            <td><span class="qty-cell"><strong>{{ \App\Services\Estimates\EstimateDisplay::quantity($line->quantity) }}</strong><span>{{ $line->unit }}</span></span></td>
-                                            <td class="num">{{ $line->rate === null ? 'Unpriced' : \App\Services\Estimates\EstimateDisplay::currency($line->rate) }}</td>
-                                            <td class="num">{{ \App\Services\Estimates\EstimateDisplay::currency($line->line_total) }}</td>
+                                            <td data-label="Quantity"><span class="qty-cell"><strong>{{ \App\Services\Estimates\EstimateDisplay::quantity($line->quantity) }}</strong><span>{{ $line->unit }}</span></span></td>
+                                            <td class="num" data-label="Unit rate">{{ $line->rate === null ? 'Unpriced' : \App\Services\Estimates\EstimateDisplay::currency($line->rate) }}</td>
+                                            <td class="num" data-label="Total">{{ \App\Services\Estimates\EstimateDisplay::currency($line->line_total) }}</td>
                                             <td class="review-row-action">
                                                 <button class="item-action" type="button" data-line-editor="line-{{ $i }}-details" aria-controls="line-{{ $i }}-details" aria-expanded="{{ $errors->has("lines.$i.*") ? 'true' : 'false' }}" aria-label="{{ $editable ? 'Edit' : 'View' }} line {{ $i + 1 }}">
                                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
@@ -150,7 +174,7 @@
                                         @endforeach
                                     @endif
                                 </tbody>
-                            </table></div></div>
+                            </table></div></article>
                             @if ($editable)
                                 <template id="review-tasks" data-search-placeholder="Search task name or ID">
                                     @foreach ($libraryTasks as $task)
@@ -168,7 +192,7 @@
                                     <button type="button" class="btn btn--secondary btn--sm" id="add-custom-review-line">Add custom item</button>
                                 </div>
                             @endif
-                            <div class="review-analysis-heading"><div class="sec__title">Assessment and supporting evidence</div><div class="sec__sub">Review the four findings and link their supporting photos. Link documents in Submitted Evidence.</div></div>
+                            <section class="review-analysis-heading" id="estimate-assessment"><h2 class="sec__title">Assessment and supporting evidence</h2><div class="sec__sub">Review the four findings and link their supporting photos. Link documents in Submitted Evidence.</div></section>
                             <div class="form-row review-analysis-fields">
                                 @foreach (['complaint', 'cause', 'correction', 'complications', 'assumptions', 'exclusions'] as $field)
                                     @php($value = $draft->analysis[$field] ?? '')
@@ -240,18 +264,18 @@
                     <section class="sec" id="excluded-estimate-items">
                         <div class="sec__head"><div><div class="sec__title">Excluded items</div><div class="sec__sub">Staff only. These items are omitted from the customer estimate.</div></div></div>
                         <div class="sec__body">
-                            <div class="table-scroll"><table class="line-items">
+                            <div class="table-scroll"><table class="line-items workspace-table workspace-table--cards" aria-label="Excluded estimate items">
                                 <thead><tr><th>Item</th><th>Reason</th><th>Excluded by</th><th>When</th>@if($editable)<th>Action</th>@endif</tr></thead>
                                 <tbody>
                                     @foreach ($excludedLines as $excludedLine)
                                         @php($event = $excludedLine->exclusionEvent)
                                         <tr>
-                                            <td><strong>{{ $excludedLine->name }}</strong>@if($excludedLine->scope)<br>{{ $excludedLine->scope }}@endif</td>
-                                            <td>{{ \App\Services\Estimates\EstimateReview::EXCLUSION_REASONS[$event->details['reason']] ?? 'Reason unavailable' }}@if(filled($event->details['note'] ?? null))<br>{{ $event->details['note'] }}@endif</td>
-                                            <td>{{ $event->actor?->name ?? 'User #'.$event->user_id }}</td>
-                                            <td><time datetime="{{ $event->created_at->toIso8601String() }}">{{ $event->created_at->format('M j, Y H:i') }}</time></td>
+                                            <td class="workspace-cell-wide"><strong>{{ $excludedLine->name }}</strong>@if($excludedLine->scope)<br>{{ $excludedLine->scope }}@endif</td>
+                                            <td class="workspace-cell-wide" data-label="Reason">{{ \App\Services\Estimates\EstimateReview::EXCLUSION_REASONS[$event->details['reason']] ?? 'Reason unavailable' }}@if(filled($event->details['note'] ?? null))<br>{{ $event->details['note'] }}@endif</td>
+                                            <td data-label="Excluded by">{{ $event->actor?->name ?? 'User #'.$event->user_id }}</td>
+                                            <td data-label="When"><time datetime="{{ $event->created_at->toIso8601String() }}">{{ $event->created_at->format('M j, Y H:i') }}</time></td>
                                             @if ($editable)
-                                                <td>
+                                                <td class="workspace-cell-wide">
                                                     <form method="POST" data-restore-line action="{{ route('admin.repair-requests.lines.restore', [$repair, $excludedLine]) }}">
                                                         @csrf
                                                         <input type="hidden" name="review_version" value="{{ $draft->review_version }}">
@@ -268,11 +292,11 @@
                     </section>
                 @endif
                 @if ($repair->attempts->isNotEmpty() || $auditEvents->isNotEmpty())
-                    <section class="sec"><div class="sec__head"><div class="sec__title">Notes &amp; audit log</div></div><div class="sec__body">
+                    <section class="sec" id="estimate-audit"><div class="sec__head"><h2 class="sec__title">Notes &amp; audit log</h2></div><div class="sec__body workspace-list workspace-audit">
                         @foreach ($auditEvents as $event)
-                            <p>
-                                <time datetime="{{ $event->created_at->toIso8601String() }}">{{ $event->created_at->format('M j, Y H:i') }}</time>
-                                · {{ Str::headline($event->action) }} · {{ $event->actor?->name ?? 'User #'.$event->user_id }}
+                            <article class="workspace-list__row"><div>
+                                <strong>{{ Str::headline($event->action) }}</strong>
+                                <p class="text-muted">{{ $event->actor?->name ?? 'User #'.$event->user_id }}
                                 @if (in_array($event->action, ['line_excluded', 'line_restored'], true))
                                     · {{ $event->details['line']['name'] }} (item #{{ $event->details['line_id'] }})
                                     @if ($event->action === 'line_excluded')
@@ -283,16 +307,21 @@
                                 @endif
                                 @if (! empty($event->details['note'])) · {{ $event->details['note'] }} @endif
                                 @if (! empty($event->details['message'])) · {{ $event->details['message'] }} @endif
-                            </p>
+                                </p></div><time datetime="{{ $event->created_at->toIso8601String() }}">{{ $event->created_at->format('M j, Y H:i') }}</time>
+                            </article>
                         @endforeach
-                        @foreach ($repair->attempts as $attempt)<p>Run {{ $attempt->run }}, attempt {{ $attempt->attempt }} · {{ ucfirst($attempt->outcome) }} {{ $attempt->error }}</p>@endforeach
+                        @if ($repair->attempts->isNotEmpty())
+                            <details class="workspace-empty"><summary class="btn btn--ghost btn--sm">AI analysis attempts</summary>
+                                @foreach ($repair->attempts as $attempt)<p>Run {{ $attempt->run }}, attempt {{ $attempt->attempt }} · {{ ucfirst($attempt->outcome) }} {{ $attempt->error }}</p>@endforeach
+                            </details>
+                        @endif
                         @include('admin.library.pagination', ['pages' => $auditEvents])
                     </div></section>
                 @endif
             </div>
             <aside class="review-side">
                 @if ($draft || $repair->nte !== null)
-                    <div class="action-card">
+                    <section class="action-card" id="review-decision" aria-label="Estimate release decision">
                         <div class="action-card__top">
                             <div class="action-card__label">{{ $editable ? 'Draft Total' : 'Estimate Total' }}</div>
                             <div class="action-card__amount">{{ \App\Services\Estimates\EstimateDisplay::currency(!$editable && $repair->currentRelease ? $repair->currentRelease->snapshot['total'] : $draft?->total) }}</div>
@@ -315,17 +344,25 @@
                             @if ($editable)
                                 <button class="btn btn--success btn--lg btn--block" type="submit" id="verify-estimate"
                                         form="estimate-review-form" formaction="{{ route('admin.repair-requests.release', $repair) }}"
-                                        formnovalidate data-loading-text="Releasing estimate…">
+                                        formnovalidate data-loading-text="Releasing estimate…"
+                                        data-confirm="Release this saved estimate to the customer?">
                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
                                     Verify &amp; Send to Customer
                                 </button>
-                                <p class="text-muted" id="verify-estimate-status" role="status">Save your changes before sending.</p>
+                                <p class="text-muted" id="verify-estimate-status" role="status">{{ $unresolvedCount ? $unresolvedCount.' '.Str::plural('line', $unresolvedCount).' need review before release.' : 'Save your changes before sending.' }}</p>
                                 <a class="btn btn--secondary btn--block" href="#request-message"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9 9 0 0 0-6.7 3M3 3v6h6"/></svg>Request Info from Customer</a>
+                            @endif
+                            @if ($repair->currentRelease)
+                                @php($lastRelease = $repair->currentRelease)
+                                <div class="workspace-note">
+                                    Released version {{ $lastRelease->version }} · {{ $lastRelease->created_at->format('M j, Y g:i A') }}
+                                    @if ($lastRelease->decided_at)<br>Customer decision {{ $lastRelease->decided_at->format('M j, Y g:i A') }}@endif
+                                </div>
                             @endif
                             <div class="divider"></div>
                             <a class="btn btn--ghost btn--block" href="#submitted-evidence">Submitted Evidence</a>
                         </div>
-                    </div>
+                    </section>
                 @endif
                 @if (isset($draft->analysis['confidence']))
                     @php($confidence = (int) round($draft->analysis['confidence'] * 100))
@@ -492,6 +529,5 @@
 </main>
 @endsection
 @push('scripts')
-    <script src="{{ asset('admin_assets/pages_js/dashboard.js') }}"></script>
     <script src="{{ asset('admin_assets/pages_js/estimate_review.js') }}" defer></script>
 @endpush

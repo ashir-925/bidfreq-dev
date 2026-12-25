@@ -34,6 +34,6 @@
     @if($showErrors) @include('shared.auth-field-error', ['name' => 'billing']) @endif
     <div class="page-header__actions billing-actions">
         <button class="btn btn--secondary btn--sm" type="submit" name="status" value="draft" data-loading-text="Saving draft…">Save draft</button>
-        <button class="btn btn--primary btn--sm" type="submit" name="status" value="sent" data-loading-text="Issuing invoice…">Issue invoice</button>
+        <button class="btn btn--primary btn--sm" type="submit" name="status" value="sent" data-confirm="Issue this invoice to the customer using the entered allocations?" data-loading-text="Issuing invoice…">Issue invoice</button>
     </div>
 </form>

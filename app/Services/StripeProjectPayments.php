@@ -33,6 +33,17 @@ class StripeProjectPayments implements ProjectPaymentProvider
     {
         $id = $payment->provider_id;
         $client = $this->client();
+        $current = $client->get('payment_intents/'.$id);
+        if (! $this->matches($current, $payment)) {
+            throw new RuntimeException('Stripe could not verify the card attempt before cancellation.');
+        }
+        if ($current->json('status') === 'canceled') {
+            return;
+        }
+        if (! in_array($current->json('capture_method'), ['automatic', 'automatic_async'], true)
+            || ! in_array($current->json('status'), ['requires_payment_method', 'requires_confirmation', 'requires_action'], true)) {
+            throw new RuntimeException('This card attempt cannot be cleared safely.');
+        }
         $response = $client->withHeader('Idempotency-Key', 'bidfreq-cancel-'.$payment->reference)->post('payment_intents/'.$id.'/cancel');
         if (! $response->successful()) {
             $response = $client->get('payment_intents/'.$id);

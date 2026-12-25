@@ -30,10 +30,6 @@ class ProjectController extends Controller
         } else {
             $query->where('user_id', $request->user()->id);
         }
-        $counts = (clone $query)->selectRaw('status, COUNT(*) AS aggregate')->groupBy('status')->pluck('aggregate', 'status');
-        if ($status = $filters['status'] ?? null) {
-            $query->where('status', $status);
-        }
         if ($search = $filters['search'] ?? null) {
             $match = '%'.$search.'%';
             $query->where(function ($query) use ($match, $staff) {
@@ -42,6 +38,10 @@ class ProjectController extends Controller
                     $query->orWhereHas('customer', fn ($users) => $users->whereLike('email', $match)->orWhereLike('company_name', $match)->orWhereLike('first_name', $match)->orWhereLike('last_name', $match));
                 }
             });
+        }
+        $counts = (clone $query)->selectRaw('status, COUNT(*) AS aggregate')->groupBy('status')->pluck('aggregate', 'status');
+        if ($status = $filters['status'] ?? null) {
+            $query->where('status', $status);
         }
 
         match ($filters['sort'] ?? 'newest') {
@@ -62,9 +62,9 @@ class ProjectController extends Controller
             return view('front.pages.project_detail', ['project' => null]);
         }
         Gate::authorize('view', $project);
-        $project->load(['release', 'repairRequest']);
+        $project->load(['release', 'repairRequest', 'estimator:id,name,active']);
         if ($staff) {
-            $project->load(['customer', 'estimator']);
+            $project->load('customer');
         }
         [$orders, $financial, $invoices] = DB::transaction(function () use ($project, $staff, $finance) {
             $orders = $project->changeOrders()->when(! $staff, fn ($query) => $query->where('status', 'approved'))->get();
@@ -75,7 +75,7 @@ class ProjectController extends Controller
 
             return [$orders, $financial, $invoices];
         });
-        $reports = $project->reports()->with('files')->paginate(10)->withQueryString();
+        $reports = $project->reports()->with('files')->paginate(10)->withQueryString()->fragment('project-progress');
 
         return view($staff ? 'admin.pages.project_detail' : 'front.pages.project_detail', [
             'project' => $project, 'staff' => $staff, 'orders' => $orders,
@@ -86,9 +86,41 @@ class ProjectController extends Controller
             'reportOptions' => $staff ? $project->reports()->get(['id', 'report_date']) : collect(),
             'documents' => $project->files()->whereNull('project_daily_report_id')->get(),
             'events' => $staff ? $project->events()->paginate(15, ['*'], 'events_page')->withQueryString()->fragment('project-history') : collect(),
+            'activity' => $staff ? null : $this->customerActivity($project),
             'estimators' => $staff ? Estimator::where('active', true)->orderBy('name')->get() : collect(),
             'tasks' => $staff ? LibraryTask::orderBy('task_name')->get(['task_id', 'task_name', 'unit', 'bidfreq_standard_rate']) : collect(),
         ]);
+    }
+
+    private function customerActivity(Project $project)
+    {
+        $events = [
+            'project_created' => 'Project created',
+            'daily_report_added' => 'Daily progress posted',
+            'document_added' => 'Project document uploaded',
+            'walkthrough_updated' => 'Walkthrough updated',
+            'change_order_updated' => 'Change Order approved',
+            'invoice_saved' => 'Invoice issued',
+            'invoice_created' => 'Invoice issued',
+            'invoice_issued' => 'Invoice issued',
+            'invoice_cancelled' => 'Invoice cancelled',
+            'card_payment_verified' => 'Card payment verified',
+            'refund_recorded' => 'Historical refund recorded',
+            'project_updated' => 'Project status updated',
+        ];
+        return $project->events()->where(function ($query) {
+            $query->whereIn('action', ['project_created', 'daily_report_added', 'document_added', 'walkthrough_updated', 'refund_recorded'])
+                ->orWhere(fn ($events) => $events->where('action', 'change_order_updated')->where('details->after', 'approved'))
+                ->orWhere(fn ($events) => $events->whereIn('action', ['invoice_saved', 'invoice_created', 'invoice_issued'])->where('details->after->status', 'sent'))
+                ->orWhere(fn ($events) => $events->where('action', 'invoice_cancelled')->where('details->before->status', 'sent'))
+                ->orWhere(fn ($events) => $events->where('action', 'card_payment_verified')->where('details->after', 'completed'))
+                ->orWhere(fn ($events) => $events->where('action', 'project_updated')
+                    ->whereIn('details->after->status', Project::STATUSES)->whereColumn('details->before->status', '!=', 'details->after->status'));
+        })->paginate(8, ['id', 'action', 'created_at', 'details'], 'activity_page')->withQueryString()->fragment('project-activity')
+            ->through(fn ($event) => [
+                'title' => $event->action === 'project_updated' ? 'Project '.str_replace('_', ' ', $event->details['after']['status']) : $events[$event->action],
+                'date' => $event->created_at,
+            ]);
     }
 
     public function file(Project $project, ProjectFile $file, Request $request)

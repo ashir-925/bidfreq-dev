@@ -1,4 +1,4 @@
- <aside class="sidebar">
+ <aside class="sidebar" id="panel-navigation">
             <div class="sidebar__brand">
                
                 <img src="{{ asset('front_assets/img/logo.webp') }}" class="img-fluid logo-img" style="WIDTH: 170px;">

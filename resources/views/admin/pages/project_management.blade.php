@@ -1,6 +1,6 @@
 @if ($open)
 <section class="sec"><div class="sec__head"><h2 class="sec__title">Assignment and dates</h2></div><div class="sec__body">
-<form method="POST" action="{{ route('admin.projects.update', $project) }}">@csrf @method('PATCH')
+<form method="POST" class="workspace-fields" action="{{ route('admin.projects.update', $project) }}">@csrf @method('PATCH')
 <label class="label">Estimator <select class="select" name="estimator_id"><option value="">Unassigned</option>
 @if ($project->estimator && !$project->estimator->active)<option value="{{ $project->estimator_id }}" selected>{{ $project->estimator->name }} (inactive)</option>@endif
 @foreach ($estimators as $contact)<option value="{{ $contact->id }}" @selected((string) old('estimator_id', $project->estimator_id) === (string) $contact->id)>{{ $contact->name }}</option>@endforeach
@@ -19,7 +19,7 @@
 <button class="btn btn--primary" data-loading-text="Saving project…">Save project</button>
 </form></div></section>
 <section class="sec"><div class="sec__head"><h2 class="sec__title">Walkthrough and certificate</h2></div><div class="sec__body">
-<form method="POST" enctype="multipart/form-data" data-project-upload action="{{ route('admin.projects.walkthrough', $project) }}">@csrf
+<form method="POST" class="workspace-fields" enctype="multipart/form-data" data-project-upload action="{{ route('admin.projects.walkthrough', $project) }}">@csrf
 <label class="label">Walkthrough date <input class="input" type="date" name="walkthrough_date" value="{{ old('walkthrough_date', $project->walkthrough_date?->toDateString()) }}" required></label>
 <label class="label">Walkthrough status <select class="select" name="walkthrough_status">@foreach (['scheduled', 'follow_up', 'complete'] as $status)<option value="{{ $status }}" @selected(old('walkthrough_status', $project->walkthrough_status) === $status)>{{ Str::headline($status) }}</option>@endforeach</select></label>
 <label class="label">Walkthrough notes <textarea class="textarea" name="walkthrough_notes">{{ old('walkthrough_notes', $project->walkthrough_notes) }}</textarea></label>
@@ -29,9 +29,3 @@
 <button class="btn btn--primary" data-loading-text="Saving walkthrough…">Save walkthrough</button><p role="status" aria-live="polite" data-upload-feedback></p>
 </form></div></section>
 @endif
-<section class="sec" id="project-history"><div class="sec__head"><h2 class="sec__title">Project history</h2></div><div class="sec__body">
-@forelse ($events as $event)<p><strong>{{ Str::headline($event->action) }}</strong> · {{ $event->created_at->format('M j, Y g:i A') }}@if (is_string($event->details['after'] ?? null)) · {{ Str::headline($event->details['after']) }}@endif</p>
-@empty<p>No history has been recorded.</p>@endforelse
-@include('admin.library.pagination', ['pages' => $events])
-</div></section>
-

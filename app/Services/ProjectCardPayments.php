@@ -12,7 +12,6 @@ use Throwable;
 
 class ProjectCardPayments
 {
-    public const MAX_AUTOMATIC_CHECKS = 12;
     public const MIN_AMOUNT = '0.50';
     public const MAX_AMOUNT = '999999.99';
 
@@ -40,7 +39,7 @@ class ProjectCardPayments
 
             return $open ?? $invoice->payments()->create([
                 'reference' => $reference, 'provider' => config('project_payments.provider'), 'status' => 'pending',
-                'amount' => (string) $amount, 'next_check_at' => now()->addMinute(),
+                'amount' => (string) $amount,
             ]);
         }, 3);
 
@@ -73,24 +72,19 @@ class ProjectCardPayments
         return $secret;
     }
 
-    public function check(Project $project, ProjectInvoice $invoice, ?int $actor, ?int $scheduledPayment = null): string
+    public function check(Project $project, ProjectInvoice $invoice, int $actor): string
     {
-        $outcome = DB::transaction(function () use ($project, $invoice, $actor, $scheduledPayment) {
+        $outcome = DB::transaction(function () use ($project, $invoice, $actor) {
             $project = Project::lockForUpdate()->findOrFail($project->id);
             $invoice->refresh();
-            $payment = $this->attempts($invoice)->when($scheduledPayment !== null, fn ($query) => $query->whereKey($scheduledPayment))->first();
-            if (! $payment || ($scheduledPayment !== null && ! $this->automaticCheckDue($payment))) {
-                return ['status' => $scheduledPayment !== null ? 'skipped'
-                    : ($invoice->payments()->where('provider', config('project_payments.provider'))->value('status') ?? 'none')];
+            $payment = $this->attempts($invoice)->first();
+            if (! $payment) {
+                return ['status' => $invoice->payments()->where('provider', config('project_payments.provider'))->value('status') ?? 'none'];
             }
             if (! $payment->provider_id) {
                 return ['status' => $payment->status];
             }
             $context = $this->context($project, $invoice, $payment, $actor);
-            if ($scheduledPayment !== null) {
-                $payment->check_attempts++;
-                $payment->next_check_at = now()->addMinutes(min(30, $payment->check_attempts * 5));
-            }
             try {
                 $verified = $this->provider->verify($payment);
                 $status = $verified['status'];
@@ -100,22 +94,17 @@ class ProjectCardPayments
                     throw new RuntimeException('The verified result did not reconcile with this invoice.');
                 }
             } catch (Throwable $exception) {
-                $payment->save();
-
                 return ['exception' => $exception, 'context' => $context];
             }
             $before = $payment->status;
             $payment->fill([
                 'status' => $status, 'method' => 'Card', 'received_on' => $status === 'completed' ? today() : null,
             ]);
-            if (! in_array($status, ProjectPayment::OPEN_STATUSES, true)) {
-                $payment->next_check_at = null;
-            }
             $payment->save();
             if ($before !== $status) {
                 $project->events()->create(['user_id' => $actor, 'action' => 'card_payment_verified', 'details' => [
                     'invoice_id' => $invoice->id, 'payment_id' => $payment->id, 'payment_reference' => $payment->reference,
-                    'before' => $before, 'after' => $status, 'trigger' => $scheduledPayment !== null ? 'scheduled' : 'manual_check',
+                    'before' => $before, 'after' => $status, 'trigger' => 'manual_check',
                 ]]);
             }
 
@@ -126,7 +115,7 @@ class ProjectCardPayments
             throw $outcome['exception'];
         }
         if (isset($outcome['context'])) {
-            $context = $outcome['context'] + ['trigger' => $scheduledPayment === null ? 'manual_check' : 'scheduled'];
+            $context = $outcome['context'] + ['trigger' => 'manual_check'];
             ProjectBillingLog::record('billing.payment_verified', $context);
             if ($outcome['status'] === 'completed') {
                 ProjectBillingLog::record('billing.project_summary_changed', $context);
@@ -147,7 +136,7 @@ class ProjectCardPayments
             if ($payment->provider_id) {
                 $this->provider->cancel($payment);
             }
-            $payment->update(['status' => 'cancelled', 'next_check_at' => null]);
+            $payment->update(['status' => 'cancelled']);
             $project->events()->create(['user_id' => $actor, 'action' => 'payment_attempt_cancelled', 'details' => [
                 'invoice_id' => $invoice->id, 'payment_id' => $payment->id, 'payment_reference' => $payment->reference,
             ]]);
@@ -159,40 +148,12 @@ class ProjectCardPayments
         }
     }
 
-    public function reconcile(int $limit): array
-    {
-        $attempts = ProjectPayment::where('provider', config('project_payments.provider'))
-            ->whereIn('status', ProjectPayment::OPEN_STATUSES)->whereNotNull('provider_id')
-            ->where('check_attempts', '<', self::MAX_AUTOMATIC_CHECKS)
-            ->where(fn ($query) => $query->whereNull('next_check_at')->orWhere('next_check_at', '<=', now()))
-            ->with('invoice.project')->orderBy('next_check_at')->orderBy('id')->limit($limit)->get();
-        $processed = $unavailable = 0;
-        foreach ($attempts as $attempt) {
-            try {
-                $status = $this->check($attempt->invoice->project, $attempt->invoice, null, $attempt->id);
-                $processed += (int) ($status !== 'skipped');
-            } catch (Throwable $exception) {
-                $unavailable++;
-                ProjectBillingLog::record('billing.payment_reconciliation_deferred',
-                    $this->context($attempt->invoice->project, $attempt->invoice, $attempt, null), $exception);
-            }
-        }
-
-        return ['processed' => $processed, 'unavailable' => $unavailable];
-    }
-
     private function attempts(ProjectInvoice $invoice)
     {
         return $invoice->payments()->where('provider', config('project_payments.provider'))->whereIn('status', ProjectPayment::OPEN_STATUSES);
     }
 
-    private function automaticCheckDue(ProjectPayment $payment): bool
-    {
-        return $payment->provider_id && $payment->check_attempts < self::MAX_AUTOMATIC_CHECKS
-            && ($payment->next_check_at === null || $payment->next_check_at->lte(now()));
-    }
-
-    private function context(Project $project, ProjectInvoice $invoice, ProjectPayment $payment, ?int $actor): array
+    private function context(Project $project, ProjectInvoice $invoice, ProjectPayment $payment, int $actor): array
     {
         return [
             'project_id' => $project->id, 'invoice_id' => $invoice->id, 'payment_id' => $payment->id,

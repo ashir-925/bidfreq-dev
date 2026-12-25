@@ -402,3 +402,42 @@ img.photo-tile__img { display: block; object-fit: cover; }
 .estimate-submitted-details { margin-top: var(--s-3); }
 .estimate-submitted-details summary { color: var(--text-strong); font-weight: var(--fw-semibold); cursor: pointer; }
 .estimate-submitted-details p { margin-top: var(--s-2); }
+.workspace-estimate-detail .evidence-gallery {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 11rem), 1fr));
+    gap: var(--s-3);
+}
+.workspace-estimate-detail .evidence-attachment {
+    min-width: 0;
+    border: 1px solid var(--border);
+    border-radius: var(--r-md);
+    overflow: hidden;
+    background: var(--bg-surface);
+}
+.evidence-attachment__preview {
+    display: block;
+    position: relative;
+    aspect-ratio: 3 / 2;
+    background: var(--n-100);
+}
+.evidence-attachment__preview img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.evidence-attachment__view {
+    position: absolute;
+    inset: auto var(--s-2) var(--s-2) auto;
+    padding: var(--s-1) var(--s-2);
+    border-radius: var(--r-sm);
+    color: var(--text-strong);
+    background: var(--bg-surface);
+    box-shadow: var(--sh-xs);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-semibold);
+}
+.evidence-attachment__meta { display: flex; justify-content: space-between; align-items: center; gap: var(--s-2); flex-wrap: wrap; padding: var(--s-3); }
+.evidence-attachment__meta > div { min-width: 0; }
+.evidence-attachment__meta .workspace-note { display: block; }
+.evidence-attachment__filename { overflow-wrap: anywhere; }
+.workspace-estimate-detail .estimate-submitted-details { margin-top: var(--s-4); border-top: 1px solid var(--border); padding-top: var(--s-3); }
+.workspace-estimate-detail .evidence-dialog { width: min(50rem, calc(100% - 2rem)); }
+.evidence-dialog img:not([hidden]) { display: block; width: 100%; max-height: 60dvh; object-fit: contain; }
+.evidence-dialog .modal__footer { align-items: center; justify-content: space-between; }
+.evidence-dialog .modal__footer p { overflow-wrap: anywhere; flex: 1 1 12rem; min-width: 0; }

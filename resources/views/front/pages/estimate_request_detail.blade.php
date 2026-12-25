@@ -1,10 +1,11 @@
 @extends('front.layout.app')
 @section('title', 'Estimate Details · BidFreq')
+@section('workspace', 'enabled')
 @push('styles')
     <link rel="stylesheet" href="{{ asset('front_assets/pages_css/estimate_request_detail.css') }}">
 @endpush
 @section('content')
-<main class="app-content">
+<main class="app-content workspace-page workspace-estimate-detail">
     <nav class="breadcrumbs" aria-label="Breadcrumb"><a href="{{ route('estimate-request') }}">Estimate Requests</a><span class="breadcrumbs__sep">/</span><span>Estimate Details</span></nav>
     <header class="page-header">
         <div class="page-header__text"><h1 class="page-header__title">Estimate Details</h1>
@@ -15,6 +16,14 @@
         @endif
     </header>
     @if ($repair)
+        <nav class="workspace-links" aria-label="Estimate sections">
+            @if ($release)
+                <a class="btn btn--secondary btn--sm" href="#estimate-scope">Scope and pricing</a>
+                <a class="btn btn--secondary btn--sm" href="#estimate-decision">{{ $repair->status === 'approved' ? 'Review decision options' : 'Estimate total' }}</a>
+                <a class="btn btn--ghost btn--sm" href="#estimate-versions">Version history</a>
+            @endif
+            <a class="btn btn--ghost btn--sm" href="#submitted-evidence">Submitted evidence</a>
+        </nav>
         <div class="detail-grid">
             <div class="detail-main">
                 <section class="est-header">
@@ -39,7 +48,7 @@
                     <section class="sec"><div class="sec__head"><div class="sec__title">{{ $repair->customerStatus() }}</div></div><div class="sec__body">
                         <p>{{ $repair->events->firstWhere('action', $repair->status)?->details['message'] ?? '' }}</p>
                         @if ($repair->status === 'needs_info')
-                            <form method="POST" enctype="multipart/form-data" action="{{ route('repair-requests.respond', $repair) }}">
+                            <form class="workspace-fields" method="POST" enctype="multipart/form-data" action="{{ route('repair-requests.respond', $repair) }}">
                                 @csrf
                                 <label class="label" for="customer-info">Additional information</label>
                                 <textarea id="customer-info" class="textarea" name="message" maxlength="3000">{{ is_string(old('message')) ? old('message') : '' }}</textarea>
@@ -53,7 +62,7 @@
                     </div></section>
                 @endif
                 @if ($release)
-                    <section class="sec">
+                    <section class="sec" id="estimate-scope">
                         <div class="sec__head"><div class="sec__head-left"><div class="sec__icon sec__icon--emerald">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
                 </div><div><div class="sec__title">Scope of Work</div><div class="sec__sub">Reviewed and approved by a BidFreq estimator</div></div></div><span class="tag-verified">Human Verified</span></div>
@@ -63,13 +72,13 @@
                                     <div class="trade-group__title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg> {{ collect($repair->descriptions)->pluck('trade')->unique()->implode(' / ') ?: 'Estimate line items' }}</div>
                                     <div class="trade-group__total">{{ \App\Services\Estimates\EstimateDisplay::currency($release->snapshot['total']) }}</div>
                                 </div>
-                                <div class="table-scroll"><table class="line-items">
+                                <div class="table-scroll"><table class="line-items workspace-table workspace-table--cards" aria-label="Approved scope and pricing">
                                     <thead><tr><th scope="col">Description</th><th scope="col">Qty / unit</th><th scope="col" class="num">Unit rate</th><th scope="col" class="num">Total</th></tr></thead>
                                     <tbody>@foreach ($release->snapshot['lines'] as $line)
-                                        <tr><td class="desc"><strong>{{ $line['name'] }}</strong>@if (!empty($line['scope']))<span>{{ $line['scope'] }}</span>@endif</td>
-                                            <td><span class="qty-cell"><strong>{{ \App\Services\Estimates\EstimateDisplay::quantity($line['quantity']) }}</strong><span>{{ $line['unit'] }}</span></span></td>
-                                            <td class="num">{{ \App\Services\Estimates\EstimateDisplay::currency($line['rate']) }}</td>
-                                            <td class="num">{{ \App\Services\Estimates\EstimateDisplay::currency($line['line_total']) }}</td></tr>
+                                        <tr><td class="desc workspace-cell-wide"><strong>{{ $line['name'] }}</strong>@if (!empty($line['scope']))<span>{{ $line['scope'] }}</span>@endif</td>
+                                            <td data-label="Quantity" class="workspace-cell-wide"><span class="qty-cell"><strong>{{ \App\Services\Estimates\EstimateDisplay::quantity($line['quantity']) }}</strong><span>{{ $line['unit'] }}</span></span></td>
+                                            <td class="num" data-label="Unit rate">{{ \App\Services\Estimates\EstimateDisplay::currency($line['rate']) }}</td>
+                                            <td class="num" data-label="Total">{{ \App\Services\Estimates\EstimateDisplay::currency($line['line_total']) }}</td></tr>
                                     @endforeach</tbody>
                                 </table></div>
                             </div>
@@ -95,16 +104,32 @@
                     </div></div>
                     <div class="sec__body">
                         @if ($repair->files->isNotEmpty())
-                            <div class="photo-grid">
+                            <div class="evidence-gallery">
                                 @foreach ($repair->files->values() as $file)
                                     @php($isImage = in_array($file->mime, \App\Models\RepairRequest::PHOTO_MIMES, true))
-                                    <a class="photo-tile" href="{{ route($isImage ? 'repair-requests.image' : 'repair-requests.download', [$repair, $file]) }}" @if ($isImage) target="_blank" rel="noopener" @endif aria-label="{{ $isImage ? 'Open photo' : 'Download file' }} {{ $loop->iteration }}: {{ $file->name }}">
-                                        @if ($isImage)<img class="photo-tile__img" src="{{ route('repair-requests.image', [$repair, $file]) }}" alt="" loading="lazy">
-                                        @else <span class="photo-tile__img"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg></span>@endif
-                                        <span class="photo-tile__badge">{{ $loop->iteration }}</span><span class="photo-tile__label">{{ $file->name }}</span>
-                                    </a>
+                                    @php($download = route('repair-requests.download', [$repair, $file]))
+                                    @php($label = ($isImage ? 'Photo ' : 'Document ').$loop->iteration)
+                                    <article class="evidence-attachment">
+                                        @if ($isImage)
+                                            <a class="evidence-attachment__preview" href="{{ route('repair-requests.image', [$repair, $file]) }}"
+                                                target="_blank" rel="noopener" data-estimate-evidence data-file-label="{{ $label }}"
+                                                data-file-name="{{ $file->name }}" data-file-download="{{ $download }}" aria-label="Preview {{ $label }}">
+                                                <img src="{{ route('repair-requests.image', [$repair, $file]) }}" alt="" loading="lazy">
+                                                <span class="evidence-attachment__view" aria-hidden="true">Preview</span>
+                                            </a>
+                                        @endif
+                                        <div class="evidence-attachment__meta">
+                                            <div><strong>{{ $label }}</strong>
+                                                @if ($file->trade)<span class="workspace-note">{{ $file->trade }}</span>@endif
+                                                @unless ($isImage)<span class="workspace-note evidence-attachment__filename" title="{{ $file->name }}">{{ $file->name }}</span>@endunless
+                                            </div>
+                                            <a class="btn btn--ghost btn--sm" href="{{ $download }}" aria-label="Download {{ $label }}">Download</a>
+                                        </div>
+                                    </article>
                                 @endforeach
                             </div>
+                        @else
+                            <p class="text-muted">No attachments were submitted with this request.</p>
                         @endif
                         <details class="estimate-submitted-details">
                             <summary>Request description and measurements</summary>
@@ -118,16 +143,13 @@
                                 @endforeach
                                 </p>
                             @endforeach
-                            @foreach ($repair->files->whereIn('mime', \App\Models\RepairRequest::PHOTO_MIMES) as $file)
-                                <p><a href="{{ route('repair-requests.download', [$repair, $file]) }}">Download {{ $file->name }}</a></p>
-                            @endforeach
                         </details>
                     </div>
                 </section>
             </div>
             <aside class="detail-side">
                 @if ($release)
-                    <div class="action-card">
+                    <section class="action-card" id="estimate-decision" aria-label="Estimate decision">
                         <div class="action-card__top">
                             <div class="action-card__label">Final Estimate</div>
                             <div class="action-card__amount">{{ '$'.\App\Services\Estimates\EstimateDisplay::money($release->snapshot['total']) }}</div>
@@ -138,6 +160,7 @@
                                 <a class="btn btn--secondary btn--block" href="{{ route('project-detail', $project) }}">View project</a>
                             @endif
                             @if ($repair->status === 'approved' && ! $release->decided_at)
+                                <p class="workspace-note">Approving this estimate creates a Project for the released scope.</p>
                                 <button type="button" class="btn btn--success btn--lg btn--block" data-open-estimate-modal="approveModal" @if ($errors->any() && old('decision') === 'approve') data-open-on-load @endif>
                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg> Approve Estimate
                                 </button>
@@ -150,9 +173,9 @@
                             @endif
                             <a class="btn btn--ghost btn--block" href="{{ route('repair-requests.pdf', [$repair, $release]) }}">Download PDF</a>
                         </div>
-                    </div>
+                    </section>
 
-                    <section class="sec">
+                    <section class="sec" id="estimate-versions">
                         <div class="sec__head"><div class="sec__head-left"><div class="sec__icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div>
                             <div><div class="sec__title">Status history</div><div class="sec__sub">Submitted request and released estimates</div></div>
                         </div></div>
@@ -177,22 +200,44 @@
                 @endif
             </aside>
         </div>
+        @if ($repair->files->contains(fn ($file) => in_array($file->mime, \App\Models\RepairRequest::PHOTO_MIMES, true)))
+            <dialog class="workspace-decision-dialog evidence-dialog" id="estimate-evidence-preview" aria-labelledby="estimate-evidence-title">
+                <div class="modal__header">
+                    <h2 class="modal__title" id="estimate-evidence-title">Photo preview</h2>
+                    <form method="dialog"><button class="modal__close" type="submit" aria-label="Close photo preview">×</button></form>
+                </div>
+                <div class="modal__body">
+                    <img data-evidence-image alt="">
+                    <p data-evidence-unavailable hidden>The preview is unavailable. You can download the original photo.</p>
+                </div>
+                <div class="modal__footer">
+                    <p class="text-muted" data-evidence-name></p>
+                    <a class="btn btn--secondary btn--sm" data-evidence-download>Download photo</a>
+                </div>
+            </dialog>
+        @endif
         @if ($release && $repair->status === 'approved' && ! $release->decided_at)
             @foreach (['approve' => ['approveModal','Approve estimate'], 'revise' => ['revisionModal','Request a revision'], 'reject' => ['declineModal','Decline estimate']] as $decision => [$id, $title])
-                <div class="modal-overlay" id="{{ $id }}">
-                    <form class="modal" method="POST" action="{{ route('repair-requests.decision', $repair) }}" role="dialog" aria-modal="true" aria-labelledby="{{ $id }}-title">
+                <dialog class="workspace-decision-dialog" id="{{ $id }}" aria-labelledby="{{ $id }}-title">
+                    <form class="modal" method="POST" action="{{ route('repair-requests.decision', $repair) }}">
                         @csrf
                         <input type="hidden" name="release_id" value="{{ $release->id }}">
                         <input type="hidden" name="decision" value="{{ $decision }}">
-                        <div class="modal__head"><div class="modal__title" id="{{ $id }}-title">{{ $title }}</div></div>
-                        <div class="modal__body">
+                        <div class="modal__header"><h2 class="modal__title" id="{{ $id }}-title">{{ $title }}</h2><button type="button" class="modal__close" data-close-estimate-modal aria-label="Close dialog">×</button></div>
+                        <div class="modal__body workspace-fields">
+                            <p class="workspace-note">Version {{ $release->version }} · {{ \App\Services\Estimates\EstimateDisplay::currency($release->snapshot['total']) }}</p>
                             @if ($decision === 'approve')
-                                <label for="estimate-signature" class="label">Full name</label>
-                                <input class="input" id="estimate-signature" name="signature" required minlength="3" maxlength="150" value="{{ is_string(old('signature')) ? old('signature') : '' }}">
-                                <label><input type="checkbox" name="acceptance" value="1" required> I approve this scope and its total.</label>
+                                <div>
+                                    <label for="estimate-signature" class="label">Full name</label>
+                                    <input class="input" id="estimate-signature" name="signature" autocomplete="name" required minlength="3" maxlength="150" value="{{ is_string(old('signature')) ? old('signature') : '' }}">
+                                    @include('shared.auth-field-error', ['name' => 'signature'])
+                                </div>
+                                <label class="workspace-acceptance"><input type="checkbox" name="acceptance" value="1" required> I approve this scope and its total.</label>
+                                @include('shared.auth-field-error', ['name' => 'acceptance'])
                             @else
                                 <label class="label" for="{{ $id }}-comment">{{ $decision === 'revise' ? 'What needs to change?' : 'Reason (optional)' }}</label>
                                 <textarea class="textarea" id="{{ $id }}-comment" name="comment" maxlength="2000" @required($decision === 'revise')>{{ old('decision') === $decision && is_string(old('comment')) ? old('comment') : '' }}</textarea>
+                                @include('shared.auth-field-error', ['name' => 'comment'])
                             @endif
                         </div>
                         <div class="modal__footer">
@@ -200,7 +245,7 @@
                             <button type="submit" class="btn btn--primary" data-loading-text="Recording decision…">{{ $title }}</button>
                         </div>
                     </form>
-                </div>
+                </dialog>
             @endforeach
         @endif
     @else
@@ -209,6 +254,5 @@
 </main>
 @endsection
 @push('scripts')
-    <script src="{{ asset('front_assets/pages_js/dashboard.js') }}"></script>
     <script src="{{ asset('front_assets/pages_js/estimate_request_detail.js') }}" defer></script>
 @endpush

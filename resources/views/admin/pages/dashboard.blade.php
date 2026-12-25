@@ -1,5 +1,6 @@
 @extends('admin.layout.app')
 @section('title', 'Estimator Console · BidFreq™')
+@section('workspace', 'enabled')
 
 
 @push('styles')
@@ -7,7 +8,7 @@
 @endpush
 
 @section('content')
-      <main class="app-content admin-dashboard">
+      <main class="app-content admin-dashboard workspace-page">
 
       <nav class="breadcrumbs" aria-label="Breadcrumb">
         <a href="{{ route('admin.dashboard') }}">Console</a>
@@ -19,16 +20,14 @@
       <section class="admin-hero">
         <div class="admin-hero__text">
           <h1 class="admin-hero__title" data-dashboard-greeting>Dashboard</h1>
-          <p class="admin-hero__sub">You have <strong>8 estimates awaiting verification</strong>,
-            <strong>3 flagged as high priority</strong>, and
-            <strong>1 SLA breach</strong> in the next 4 hours.
-          </p>
+          <p class="admin-hero__sub"><strong>{{ $estimateQueueCount }}</strong> {{ Str::plural('request', $estimateQueueCount) }} in the review queue,
+            including <strong>{{ $urgentEstimateCount }}</strong> marked high priority or urgent.</p>
           <div class="admin-hero__actions">
             <a href="{{ route('admin.estimates') }}" class="btn btn--secondary">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
               Open Queue
             </a>
-            <a href="{{ route('admin.estimates', ['filter' => 'high']) }}" class="btn btn--primary">
+            <a href="{{ route('admin.estimates', ['priority' => 'high-or-urgent']) }}" class="btn btn--primary">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
               Review High Priority
             </a>
@@ -43,10 +42,10 @@
       </section>
 
       <!-- KPI CARDS -->
-      <section class="grid grid--4 admin-dashboard__metrics" aria-label="Key metrics">
+      <section class="grid grid--4 admin-dashboard__metrics workspace-metrics" aria-label="Key metrics">
         <div class="stat-card">
           <div class="stat-card__top">
-            <span class="stat-card__label">Awaiting Verification</span>
+            <span class="stat-card__label">Pending requests</span>
             <div class="stat-card__icon stat-card__icon--violet">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
             </div>
@@ -60,15 +59,15 @@
 
         <div class="stat-card">
           <div class="stat-card__top">
-            <span class="stat-card__label">Verified Today</span>
+            <span class="stat-card__label">Under review</span>
             <div class="stat-card__icon stat-card__icon--emerald">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
             </div>
           </div>
-          <div class="stat-card__value">{{ $verifiedToday }}</div>
+          <div class="stat-card__value">{{ $estimateCounts->get('under_review', 0) }}</div>
           <div class="stat-card__delta stat-card__delta--up">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg>
-            Versions released
+            <a href="{{ route('admin.estimates', ['status' => 'under_review']) }}">View in review</a>
           </div>
         </div>
 
@@ -88,15 +87,14 @@
 
         <div class="stat-card">
           <div class="stat-card__top">
-            <span class="stat-card__label">AI Analysis Failed</span>
+            <span class="stat-card__label">Outstanding on issued invoices</span>
             <div class="stat-card__icon">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l2.4 7.4H22l-6 4.5 2.3 7.1-6.3-4.6L5.7 21 8 14 2 9.5h7.6z"/></svg>
             </div>
           </div>
-          <div class="stat-card__value">{{ $estimateCounts->get('ai_failed', 0) }}</div>
-          <div class="stat-card__delta stat-card__delta--down">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
-            Retry or review manually
+          <div class="stat-card__value">{{ \App\Services\Estimates\EstimateDisplay::currency($billing['outstanding']) }}</div>
+          <div class="stat-card__delta text-muted">
+            {{ $billing['count'] }} {{ Str::plural('invoice', $billing['count']) }} with a balance
           </div>
         </div>
       </section>
@@ -124,10 +122,16 @@
           <span class="quick-stat__value quick-stat__value--emerald">{{ $estimateCounts->get('customer_approved', 0) }}</span>
         </div>
         <div class="quick-stat">
-          <span class="quick-stat__label">All Requests</span>
+          <a class="quick-stat__label" href="{{ route('admin.estimates', ['view' => 'all']) }}">Total estimates</a>
           <span class="quick-stat__value">{{ $estimateCounts->sum() }}</span>
         </div>
       </section>
+      <nav class="workspace-links" aria-label="Quick actions">
+        <a class="btn btn--secondary btn--sm" href="{{ route('admin.projects', ['status' => 'in_progress']) }}">Active projects · {{ $projectCounts->get('in_progress', 0) }}</a>
+        <a class="btn btn--secondary btn--sm" href="{{ route('admin.projects', ['status' => 'completed']) }}">Completed projects · {{ $projectCounts->get('completed', 0) }}</a>
+        <a class="btn btn--ghost btn--sm" href="{{ route('admin.estimates', ['status' => 'ai_failed']) }}">AI failed · {{ $estimateCounts->get('ai_failed', 0) }}</a>
+        <span class="chip">{{ $verifiedToday }} {{ Str::plural('version', $verifiedToday) }} released today</span>
+      </nav>
 
       <!-- MAIN GRID -->
       <div class="admin-grid">
@@ -169,22 +173,13 @@
           </section>
 
           <!-- RECENT ACTIVITY -->
-          <section class="card" aria-labelledby="activity-heading">
-            <div class="card__header">
-              <div>
-                <h2 class="card__title" id="activity-heading">Recent team activity</h2>
-              </div>
-              <a href="{{ route('admin.notifications') }}" class="btn btn--ghost btn--sm">All</a>
-            </div>
-            <div class="card__body admin-dashboard__flush">
-              <p class="sec__body"><a href="{{ route('admin.estimates', ['view' => 'all']) }}">Open All Estimates to review individual audit histories.</a></p>
-            </div>
-          </section>
+          @include('shared.workspace_activity', ['staff' => true])
 
         </div>
 
         <!-- ============ RIGHT COLUMN ============ -->
         <div class="admin-col">
+          @include('shared.workspace_invoices', ['staff' => true])
 
           <!-- QUALITY SNAPSHOT -->
           <section class="card" aria-labelledby="quality-heading">
@@ -239,6 +234,5 @@
     </main>
 @endsection
 @push('scripts')
-    <script src="{{ asset('admin_assets/pages_js/dashboard.js') }}"></script>
     <script src="{{ asset('admin_assets/pages_js/dashboard-clock.js') }}" defer></script>
 @endpush

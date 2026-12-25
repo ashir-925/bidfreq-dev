@@ -5,6 +5,8 @@ namespace App\Http\Controllers\admin;
 use App\Http\Controllers\Controller;
 use App\Models\RepairRequest;
 use App\Models\RepairEstimateRelease;
+use App\Models\AccountNotice;
+use App\Services\ProjectFinance;
 use Illuminate\Http\Request;
 
 class AdminController extends Controller
@@ -18,7 +20,7 @@ class AdminController extends Controller
         return view('admin.auth.forgot-password');
     }
 
-    public function dashboard()
+    public function dashboard(Request $request, ProjectFinance $finance)
     {
         $queue = RepairRequest::query()->whereIn('status', RepairRequest::ADMIN_ACTION_STATUSES);
         return view('admin.pages.dashboard', [
@@ -29,6 +31,8 @@ class AdminController extends Controller
             'estimatorWorkload' => \App\Models\Estimator::withCount(['projects' => fn ($q) => $q->whereIn('status', ['scheduled', 'in_progress'])])->orderByDesc('projects_count')->orderBy('name')->limit(8)->get(),
             'dailyReportCount' => \App\Models\ProjectDailyReport::count(),
             'verifiedToday' => RepairEstimateRelease::whereDate('created_at', today())->count(),
+            'billing' => $finance->dashboardBilling(),
+            'activity' => AccountNotice::where('user_id', $request->user()->id)->latest('id')->limit(5)->get(),
             'estimateQueue' => $queue->with(['customer', 'draft'])->orderByRaw("CASE priority WHEN 'urgent' THEN 1 WHEN 'high' THEN 2 WHEN 'normal' THEN 3 ELSE 4 END")
                 ->oldest()->orderBy('id')->limit(5)->get(),
         ]);

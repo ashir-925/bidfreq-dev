@@ -32,10 +32,6 @@ class RepairRequestController extends Controller
             'sort' => ['nullable', 'in:newest,oldest,amount-high,amount-low'],
         ]);
         $query = RepairRequest::where('user_id', $request->user()->id);
-        $counts = (clone $query)->selectRaw('status, COUNT(*) AS aggregate')->groupBy('status')->pluck('aggregate', 'status');
-        if ($status = $filters['status'] ?? null) {
-            $status === 'under_review' ? $query->whereIn('status', ['ai_pending', 'ai_retrying', 'ai_failed', 'draft', 'under_review']) : $query->where('status', $status);
-        }
         if ($search = $filters['search'] ?? null) {
             $query->where(fn ($q) => $q->whereLike('street_address', '%'.$search.'%')->orWhereLike('zip', '%'.$search.'%')
                 ->orWhereLike('descriptions', '%'.$search.'%')->orWhereLike('property_name', '%'.$search.'%')
@@ -46,6 +42,10 @@ class RepairRequestController extends Controller
         }
         if ($date = $filters['date'] ?? null) {
             $query->where('created_at', '>=', $date === 'today' ? now()->startOfDay() : now()->subDays((int) $date));
+        }
+        $counts = (clone $query)->selectRaw('status, COUNT(*) AS aggregate')->groupBy('status')->pluck('aggregate', 'status');
+        if ($status = $filters['status'] ?? null) {
+            $status === 'under_review' ? $query->whereIn('status', ['ai_pending', 'ai_retrying', 'ai_failed', 'draft', 'under_review']) : $query->where('status', $status);
         }
         $sort = $filters['sort'] ?? 'newest';
         if (str_starts_with($sort, 'amount-')) {

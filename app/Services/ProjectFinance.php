@@ -9,6 +9,29 @@ use Brick\Math\BigDecimal;
 
 class ProjectFinance
 {
+    public function dashboardBilling(?int $customerId = null): array
+    {
+        $issued = ProjectInvoice::query()->where('status', 'sent')
+            ->when($customerId !== null, fn ($query) => $query->whereHas('project', fn ($project) => $project->where('user_id', $customerId)))
+            ->with(['payments' => fn ($query) => $query->whereIn('status', ['completed', 'refunded'])
+                ->select('id', 'project_invoice_id', 'provider', 'provider_id', 'status', 'amount')]);
+        $outstanding = self::money();
+        $openInvoices = 0;
+        (clone $issued)->select('id', 'total')->chunkById(200, function ($invoices) use (&$outstanding, &$openInvoices) {
+            foreach ($invoices as $invoice) {
+                $balance = $invoice->balance();
+                if ($balance->isPositive()) {
+                    $openInvoices++;
+                    $outstanding = $outstanding->plus($balance);
+                }
+            }
+        });
+        $recent = $issued->with('project:id,reference,address')->latest('id')
+            ->limit(5)->get(['id', 'project_id', 'total', 'due_date']);
+
+        return ['count' => $openInvoices, 'outstanding' => (string) $outstanding, 'recent' => $recent];
+    }
+
     public static function money(string|int $value = 0): BigDecimal
     {
         return BigDecimal::of($value)->toScale(2);

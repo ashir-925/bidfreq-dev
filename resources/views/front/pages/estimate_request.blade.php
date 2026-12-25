@@ -1,27 +1,33 @@
 @extends('front.layout.app')
 @section('title', 'Estimate Requests · BidFreq')
+@section('workspace', 'enabled')
 @push('styles')
     <link rel="stylesheet" href="{{ asset('front_assets/pages_css/estimate_request.css') }}">
 @endpush
 @section('content')
-<main class="app-content estimate-list-page">
+<main class="app-content estimate-list-page workspace-page">
     <nav class="breadcrumbs" aria-label="Breadcrumb"><a href="{{ route('dashboard') }}">Home</a><span class="breadcrumbs__sep">/</span><span>Estimate Requests</span></nav>
     <header class="page-header">
         <div class="page-header__text"><h1 class="page-header__title">Estimate Requests</h1>
             <p class="page-header__subtitle">Track your repair requests and review released estimates.</p></div>
         <div class="page-header__actions"><a class="btn btn--primary" href="{{ route('new-estimate-request') }}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>New Estimate Request</a></div>
     </header>
-    <section class="status-strip" aria-label="Filter by status">
-        @foreach (['' => 'All requests', 'under_review' => 'Under Review', 'needs_info' => 'More Information Needed', 'declined' => 'Declined', 'in_progress' => 'In Progress', 'completed' => 'Completed', 'approved' => 'Estimate Ready', 'revision_requested' => 'Revision Requested', 'customer_approved' => 'Approved', 'customer_rejected' => 'Rejected'] as $status => $label)
+    @php($statusOptions = ['' => 'All requests', 'under_review' => 'Under Review', 'needs_info' => 'More Information Needed', 'declined' => 'Declined', 'in_progress' => 'In Progress', 'completed' => 'Completed', 'approved' => 'Estimate Ready', 'revision_requested' => 'Revision Requested', 'customer_approved' => 'Approved', 'customer_rejected' => 'Rejected', 'cancelled' => 'Cancelled'])
+    <section class="status-strip workspace-status" aria-label="Filter by status">
+        @foreach (\Illuminate\Support\Arr::only($statusOptions, ['', 'under_review', 'needs_info', 'approved', 'revision_requested']) as $status => $label)
             @php($count = match ($status) { '' => $counts->sum(), 'under_review' => $counts->only(['draft','ai_pending','ai_retrying','ai_failed','under_review'])->sum(), default => $counts->get($status, 0) })
-            <a href="{{ route('estimate-request', array_replace($filters, ['status' => $status ?: null])) }}" class="status-tile @if (($filters['status'] ?? '') === $status) is-active @endif">
+            <a href="{{ route('estimate-request', array_replace($filters, ['status' => $status ?: null])) }}" class="status-tile @if (($filters['status'] ?? '') === $status) is-active @endif" @if (($filters['status'] ?? '') === $status) aria-current="true" @endif>
                 <span class="status-tile__dot {{ match ($status) { 'ai_pending','ai_retrying' => 'dot--ai', 'approved' => 'dot--awaiting', 'revision_requested','needs_info' => 'dot--revision', 'customer_approved','completed' => 'dot--approved', 'declined','ai_failed','customer_rejected' => 'dot--declined', default => 'dot--review' } }}"></span>
                 <div class="status-tile__body"><div class="status-tile__label">{{ $label }}</div><div class="status-tile__value">{{ $count }}</div></div>
             </a>
         @endforeach
     </section>
     <form class="filter-bar" method="GET" action="{{ route('estimate-request') }}" id="estimateFilters">
-    <input type="hidden" name="status" value="{{ $filters['status'] ?? '' }}">
+    <div class="filter-bar__group"><label class="filter-bar__label" for="statusFilter">Status</label>
+        <select name="status" id="statusFilter">
+            @foreach ($statusOptions as $status => $label)<option value="{{ $status }}" @selected(($filters['status'] ?? '') === $status)>{{ $label }}</option>@endforeach
+        </select>
+    </div>
     <div class="filter-bar__search"><div class="input-icon">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
         <input class="input" type="search" id="tableSearch" name="search" maxlength="100" aria-label="Search estimates" placeholder="Search by ID, address, ZIP, or description…" value="{{ $filters['search'] ?? '' }}">
@@ -59,35 +65,35 @@
     @endforeach
 </div>
     <div class="table-wrap"><div class="table-scroll">
-        <table class="table" id="requestsTable">
+        <table class="table workspace-table workspace-table--cards" id="requestsTable" aria-label="Estimate requests">
             <thead><tr><th scope="col">Estimate ID</th><th scope="col">Property</th><th scope="col">Trade</th><th scope="col">Status</th><th scope="col">Priority</th><th scope="col" class="num">Amount</th><th scope="col">Updated</th><th scope="col" class="actions">Actions</th></tr></thead>
             <tbody id="requestsBody">
             @forelse ($requests as $repair)
                 <tr data-estimate-row>
-                    <td><div class="est-id-cell">
+                    <td class="workspace-cell-wide"><div class="est-id-cell">
                         <span class="est-id-cell__icon est-id-cell__icon--blue" aria-hidden="true">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
                         </span>
                         <div class="est-id-cell__text">
                             <div class="est-id-cell__id"><a data-estimate-link title="{{ $repair->number() }}" href="{{ route('repair-requests.show', $repair) }}">{{ $repair->number() }}</a></div>
-                            <div class="est-id-cell__time">{{ $repair->files_count }} photos</div>
+                            <div class="est-id-cell__time">{{ $repair->files_count }} {{ Str::plural('photo', $repair->files_count) }}</div>
                         </div>
                     </div></td>
-                    <td><div class="property-cell">
+                    <td data-label="Property" class="workspace-cell-wide"><div class="property-cell">
                         <div class="property-cell__addr">{{ $repair->property_name ?: $repair->street_address }}</div>
                         <div class="property-cell__meta"><span>{{ $repair->city }}, {{ $repair->state }}</span><span class="dot"></span><span class="text-mono">{{ $repair->zip }}</span></div>
                     </div></td>
 
-                    <td>{{ implode(', ', array_column($repair->descriptions, 'trade')) }}</td>
-                    <td><span class="chip {{ $repair->statusClass(false) }}"><span class="chip__dot"></span>{{ $repair->customerStatus() }}</span></td>
-                    <td>{{ ucfirst($repair->priority) }}</td>
-                    <td class="num">@if ($repair->currentRelease)${{ $repair->currentRelease->snapshot['total'] }}@else — @endif
+                    <td data-label="Trade">{{ implode(', ', array_unique(array_column($repair->descriptions, 'trade'))) }}</td>
+                    <td data-label="Status"><span class="chip {{ $repair->statusClass(false) }}"><span class="chip__dot"></span>{{ $repair->customerStatus() }}</span></td>
+                    <td data-label="Priority">{{ ucfirst($repair->priority) }}</td>
+                    <td class="num" data-label="Estimate amount">@if ($repair->currentRelease){{ \App\Services\Estimates\EstimateDisplay::currency($repair->currentRelease->snapshot['total']) }}@else — @endif
                         </td>
-                    <td>{{ $repair->updated_at->format('M j, Y') }}</td>
-                    <td class="actions"><a class="btn btn--secondary btn--sm" href="{{ route('repair-requests.show', $repair) }}">View</a></td>
+                    <td data-label="Updated">{{ $repair->updated_at->format('M j, Y') }}</td>
+                    <td class="actions workspace-cell-wide"><a class="btn btn--secondary btn--sm" href="{{ route('repair-requests.show', $repair) }}">{{ $repair->status === 'approved' ? 'Review estimate' : 'View request' }}</a></td>
                 </tr>
             @empty
-                <tr><td colspan="8">No estimate requests match these filters.</td></tr>
+                <tr><td colspan="8" class="workspace-empty">@if(array_filter($filters)) No estimate requests match these filters. <a href="{{ route('estimate-request') }}">Clear filters</a>@else No requests yet. <a href="{{ route('new-estimate-request') }}">Submit your first request</a>@endif</td></tr>
             @endforelse
             </tbody>
         </table>
@@ -115,6 +121,5 @@
 </main>
 @endsection
 @push('scripts')
-    <script src="{{ asset('front_assets/pages_js/dashboard.js') }}"></script>
     <script src="{{ asset('front_assets/pages_js/estimate-list-navigation.js') }}" defer></script>
 @endpush

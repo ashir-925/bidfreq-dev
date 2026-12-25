@@ -9,6 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="{{ asset('admin_assets/css/styles.css') }}">
+  <link rel="stylesheet" href="{{ asset('front_assets/css/workspace.css') }}">
   @stack('styles')
 </head>
 <body>
@@ -46,6 +47,9 @@ window.bidFreqRoutes = {{ Illuminate\Support\Js::from([
 ]) }};
 </script>
 @include('shared.feedback')
+@hasSection('workspace')
+    <script src="{{ asset('front_assets/pages_js/workspace.js') }}" defer></script>
+@endif
 @stack('scripts')
 
 

@@ -1,13 +1,13 @@
  <header class="topbar">
-      <button class="topbar__toggle" id="navToggle" aria-label="Toggle navigation">
+      <button class="topbar__toggle" id="navToggle" type="button" aria-label="Toggle navigation" aria-controls="panel-navigation">
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
       </button>
 
-      <div class="topbar__search">
+      <form class="topbar__search" method="GET" action="{{ route('admin.estimates') }}" role="search">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-        <input type="search" placeholder="Search estimates, customers, properties…" aria-label="Search">
-        <kbd>⌘K</kbd>
-      </div>
+        <input type="hidden" name="view" value="all">
+        <input type="search" name="property" maxlength="100" placeholder="Find estimates by ID, address, or customer" aria-label="Search estimates">
+      </form>
 
       <div class="topbar__spacer"></div>
 

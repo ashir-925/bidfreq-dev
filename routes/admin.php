@@ -86,9 +86,7 @@ Route::prefix('admin')->name('admin.')->group(function () {
         Route::post('/projects/{project}/change-orders/{order?}', [ProjectChangeOrderController::class, 'save'])->name('projects.orders.save');
         Route::patch('/projects/{project}/change-orders/{order}', [ProjectChangeOrderController::class, 'status'])->name('projects.orders.status');
         Route::post('/projects/{project}/invoices/{invoice?}', [\App\Http\Controllers\ProjectBillingController::class, 'invoice'])->name('projects.invoice');
-        Route::post('/projects/{project}/invoices/{invoice}/payments', [\App\Http\Controllers\ProjectBillingController::class, 'record'])->name('projects.payment');
-        Route::patch('/projects/{project}/invoices/{invoice}/refunds/{payment}', [\App\Http\Controllers\ProjectBillingController::class, 'refundDetails'])->name('projects.refund');
-        Route::post('/projects/{project}/invoices/{invoice}/cancel-payment', [\App\Http\Controllers\ProjectPaymentController::class, 'cancel'])->name('projects.payment.cancel');
+        Route::post('/projects/{project}/invoices/{invoice}/cancel-payment', [\App\Http\Controllers\ProjectPaymentController::class, 'cancel'])->middleware('throttle:12,1')->name('projects.payment.cancel');
         Route::post('/projects/{project}/invoices/{invoice}/verify-payment', [\App\Http\Controllers\ProjectPaymentController::class, 'verify'])->middleware('throttle:12,1')->name('projects.payment.verify');
         Route::post('/users', [AdminUserController::class, 'store'])->name('users.store');
         Route::patch('/users/{user}', [AdminUserController::class, 'update'])->name('users.update');

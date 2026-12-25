@@ -54,6 +54,7 @@
     const library = document.getElementById('review-tasks');
     const catalog = Array.from(library.content.querySelectorAll('button'));
     const pickers = new WeakMap();
+    let resultCount = 0;
 
     function mountPicker(field) {
         const wrapper = document.createElement('div');
@@ -71,6 +72,8 @@
         search.setAttribute('aria-expanded', 'false');
         const results = document.createElement('div');
         results.className = 'review-picker__results';
+        results.id = 'review-task-results-' + ++resultCount;
+        search.setAttribute('aria-controls', results.id);
         results.hidden = true;
         wrapper.append(search, results);
         let current = catalog.find((option) => option.dataset.taskId === field.value);
@@ -109,11 +112,20 @@
         search.addEventListener('input', () => render(search.value));
         wrapper.addEventListener('focusout', (event) => { if (!wrapper.contains(event.relatedTarget)) close(); });
         wrapper.addEventListener('keydown', (event) => {
-            if (event.key === 'Escape') { search.focus(); close(); }
-            if (event.key === 'ArrowDown' && event.target === search) {
+            if (event.key === 'Escape' && !results.hidden) {
+                event.preventDefault();
+                search.focus();
+                close();
+            }
+            if (['ArrowDown', 'ArrowUp'].includes(event.key)) {
                 event.preventDefault();
                 if (results.hidden) render('');
-                results.querySelector('button')?.focus();
+                const options = [...results.querySelectorAll('button')];
+                const currentIndex = options.indexOf(event.target);
+                const step = event.key === 'ArrowDown' ? 1 : -1;
+                const next = currentIndex === -1 && step === -1 ? options.length - 1 : currentIndex + step;
+                if (next < 0) search.focus();
+                else options[next]?.focus();
             }
             if (event.key === 'Enter' && event.target === search) {
                 event.preventDefault();

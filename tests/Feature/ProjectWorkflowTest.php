@@ -162,7 +162,7 @@ class ProjectWorkflowTest extends TestCase
         $verify = route('projects.payment.verify', [$project, $invoice]);
         $payload = ['amount' => '25.00', 'reference' => $reference];
         $this->actingAs($other)->postJson($start, $payload)->assertForbidden();
-        $this->actingAs($customer)->get(route('project-detail', $project))->assertOk()->assertSee('Enter card details');
+        $this->actingAs($customer)->get(route('project-detail', $project))->assertOk()->assertSee('Pay now');
         $this->postJson($start, ['amount' => '70.00', 'reference' => (string) Str::uuid()])->assertUnprocessable();
         $this->postJson($start, $payload)->assertOk()->assertJsonPath('client_secret', 'fixture');
         $this->postJson($start, $payload)->assertOk();
@@ -183,21 +183,8 @@ class ProjectWorkflowTest extends TestCase
         $this->assertSame('Partially paid', $invoice->fresh()->paymentStatus());
         $this->assertTrue($invoice->fresh()->overdue());
 
-        $record = route('admin.projects.payment', [$project, $invoice]);
-        $data = [
-            'reference' => (string) Str::uuid(), 'status' => 'refunded', 'received_on' => today()->toDateString(),
-            'method' => 'External card refund', 'external_reference' => 'REF-ORIGINAL', 'refund_reason' => 'Partial correction',
-        ];
-        $this->actingAs($admin)->postJson($record, $data + ['amount' => '30.00'])->assertUnprocessable();
-        $this->post($record, $data + ['amount' => '5.00'])->assertRedirect()->assertSessionHasNoErrors();
-        $this->post($record, $data + ['amount' => '5.00'])->assertRedirect()->assertSessionHasNoErrors();
-        $refund = $invoice->payments()->where('status', 'refunded')->sole();
-        $this->patch(route('admin.projects.refund', [$project, $invoice, $refund]), [
-            'received_on' => today()->toDateString(), 'method' => 'External card refund', 'external_reference' => 'EXTERNAL-REFUND',
-            'refund_reason' => 'Corrected refund reference',
-        ])->assertRedirect()->assertSessionHasNoErrors();
-        $this->assertSame('45.00', (string) $invoice->fresh()->balance());
-        $this->assertSame('EXTERNAL-REFUND', $refund->fresh()->external_reference);
+        $this->actingAs($admin)->postJson(route('admin.projects.payment.verify', [$project, $invoice]))
+            ->assertOk()->assertJsonPath('status', 'completed');
     }
 }
 

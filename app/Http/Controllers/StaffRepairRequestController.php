@@ -26,7 +26,7 @@ class StaffRepairRequestController extends Controller
         Gate::authorize('manage', RepairRequest::class);
         $filters = $request->validate([
             'view' => ['nullable', 'in:all,queue'],
-            'priority' => ['nullable', 'in:low,normal,high,urgent'],
+            'priority' => ['nullable', 'in:low,normal,high,urgent,high-or-urgent'],
             'filter' => ['nullable', 'in:high'],
             'status' => ['nullable', 'in:ai_pending,ai_retrying,ai_failed,draft,under_review,needs_info,declined,approved,revision_requested,customer_approved,customer_rejected,in_progress,completed,cancelled'],
             'property' => ['nullable', 'string', 'max:100'],
@@ -48,11 +48,8 @@ class StaffRepairRequestController extends Controller
         if (! $allEstimates) {
             $query->whereIn('status', RepairRequest::ADMIN_ACTION_STATUSES);
         }
-        $counts = (clone $query)->reorder()->selectRaw('status, COUNT(*) AS aggregate')->groupBy('status')->pluck('aggregate', 'status');
-        foreach (['priority', 'status'] as $field) {
-            if (! empty($filters[$field])) {
-                $query->where($field, $filters[$field]);
-            }
+        if ($priority = $filters['priority'] ?? null) {
+            $query->whereIn('priority', $priority === 'high-or-urgent' ? ['high', 'urgent'] : [$priority]);
         }
         if ($property = $filters['property'] ?? null) {
             $match = '%'.$property.'%';
@@ -63,6 +60,13 @@ class StaffRepairRequestController extends Controller
         if ($trade = $filters['trade'] ?? null) {
             $query->forTrade($trade);
         }
+        if ($date = $filters['date'] ?? null) {
+            $query->whereDate('created_at', $date);
+        }
+        $counts = (clone $query)->selectRaw('status, COUNT(*) AS aggregate')->groupBy('status')->pluck('aggregate', 'status');
+        if ($status = $filters['status'] ?? null) {
+            $query->where('status', $status);
+        }
         $sort = $filters['sort'] ?? 'sla';
         if ($sort === 'sla') {
             $query->orderByRaw("CASE priority WHEN 'urgent' THEN 1 WHEN 'high' THEN 2 WHEN 'normal' THEN 3 ELSE 4 END");
@@ -72,10 +76,6 @@ class StaffRepairRequestController extends Controller
         }
         $direction = $sort === 'newest' ? 'desc' : 'asc';
         $query->orderBy('created_at', $direction)->orderBy('id', $direction);
-        if ($date = $filters['date'] ?? null) {
-            $query->whereDate('created_at', $date);
-        }
-
         return view('admin.pages.estimates', ['requests' => $query->paginate(10)->withQueryString(), 'filters' => $filters, 'counts' => $counts, 'allEstimates' => $allEstimates]);
     }
 

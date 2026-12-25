@@ -89,7 +89,7 @@
     @endif
 </div>
 @if ($line)
-    <div class="review-line-help" data-exclusion-fields @unless($value('exclude')) hidden @endunless>
+    <div class="review-line-help workspace-fields workspace-exclusion" data-exclusion-fields @unless($value('exclude')) hidden @endunless>
         <label class="form-group">
             <span class="label">Exclusion reason</span>
             <select class="input" name="lines[{{ $i }}][exclusion_reason]" data-review-field="exclusion_reason">

@@ -1,4 +1,4 @@
-  <aside class="sidebar">
+  <aside class="sidebar" id="panel-navigation">
     <div class="sidebar__brand">
       <img src="{{ asset('admin_assets/img/logo.webp') }}" class="img-fluid logo-img" alt="BidFreq" style="width: 170px;">
       <div class="sidebar__brand-text" style="margin-top:6px">
@@ -51,7 +51,7 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18"/><path d="M5 21V7l8-4v18"/><path d="M19 21V11l-6-4"/></svg>
           <span>Customers</span>
         </a>
-        <a href="{{ route('admin.estimators') }}" class="nav-item @if (request()->routeIs('admin.estimators')) is-active @endif" @if (request()->routeIs('admin.estimators')) aria-current="page" @endif>
+        <a href="{{ route('admin.estimators') }}" class="nav-item @if (request()->routeIs('admin.estimators', 'admin.estimators.*')) is-active @endif" @if (request()->routeIs('admin.estimators', 'admin.estimators.*')) aria-current="page" @endif>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
           <span>Estimators</span>
         </a>

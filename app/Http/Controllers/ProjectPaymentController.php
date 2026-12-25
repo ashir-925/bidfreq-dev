@@ -56,6 +56,9 @@ class ProjectPaymentController extends Controller
             return $request->expectsJson() ? response()->json(['message' => $message], 503) : back()->with('error', $message);
         }
         if ($request->expectsJson()) {
+            if ($status === 'completed') {
+                $request->session()->flash('status', 'Card payment confirmed.');
+            }
             return response()->json(['status' => $status])->header('Cache-Control', 'no-store');
         }
 

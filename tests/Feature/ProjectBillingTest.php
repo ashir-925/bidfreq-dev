@@ -82,7 +82,7 @@ class ProjectBillingTest extends TestCase
         Http::assertNothingSent();
     }
 
-    public function test_interrupted_payments_are_checked_in_bounded_batches_and_cannot_credit_twice(): void
+    public function test_interrupted_payments_require_a_manual_check_and_cannot_credit_twice(): void
     {
         [$project, $admin, $customer] = $this->project();
         $project->update(['status' => 'completed']);
@@ -104,15 +104,13 @@ class ProjectBillingTest extends TestCase
             }
             return Http::response([
                 'id' => 'pi_fixture_recovery', 'client_secret' => 'fixture', 'currency' => 'usd', 'amount' => 7215,
-                'metadata' => ['payment_reference' => $remoteRef], 'status' => $providerStatus, 'amount_received' => $received,
+                'metadata' => ['payment_reference' => $remoteRef], 'status' => $providerStatus, 'amount_received' => $received, 'capture_method' => 'automatic_async',
             ]);
         }]);
         $this->actingAs($customer)->postJson($start, $data)->assertServiceUnavailable();
         $payment = $invoice->payments()->sole();
         $this->assertNull($payment->provider_id);
         $this->postJson($check)->assertOk()->assertJsonPath('status', 'pending');
-        $this->artisan('billing:reconcile --limit=0')->assertExitCode(1);
-        $this->artisan('billing:reconcile --limit=1')->expectsOutput('Checked 0 card attempt(s); 0 attempt(s) unavailable.')->assertExitCode(0);
         $this->assertNull($payment->fresh()->provider_id);
         $failCreate = false;
         $this->postJson($start, $data)->assertOk();
@@ -120,11 +118,13 @@ class ProjectBillingTest extends TestCase
         $this->assertDatabaseCount('project_payments', 1);
         Http::assertSent(fn ($request) => $request->hasHeader('Idempotency-Key', 'bidfreq-'.$ref));
 
-        $payment->fresh()->update(['next_check_at' => now()->subMinute()]);
-        $this->artisan('billing:reconcile --limit=1')->expectsOutput('Checked 1 card attempt(s); 0 attempt(s) unavailable.')->assertExitCode(0);
-        $this->assertSame(1, $payment->fresh()->check_attempts);
+        $this->postJson($check)->assertOk()->assertJsonPath('status', 'pending');
+        $this->assertSame(0, (int) $payment->fresh()->check_attempts);
         $this->assertSame('200.00', (string) $invoice->fresh()->balance());
-        $this->artisan('billing:reconcile --limit=1')->expectsOutput('Checked 0 card attempt(s); 0 attempt(s) unavailable.')->assertExitCode(0);
+        $providerStatus = 'requires_capture';
+        $this->post(route('projects.payment.cancel', [$project, $invoice]))->assertRedirect()->assertSessionHas('error');
+        $this->assertSame('pending', $payment->fresh()->status);
+        Http::assertNotSent(fn ($request) => str_ends_with($request->url(), '/cancel'));
         $providerStatus = 'succeeded';
         $remoteRef = (string) Str::uuid();
         $this->postJson($check, ['status' => 'completed'])->assertServiceUnavailable();
@@ -133,34 +133,36 @@ class ProjectBillingTest extends TestCase
         $this->postJson($check)->assertServiceUnavailable();
         $this->assertSame('pending', $payment->fresh()->status);
         $received = 7215;
-        $payment->fresh()->update(['next_check_at' => now()->subMinute()]);
-        $this->artisan('billing:reconcile --limit=1')->expectsOutput('Checked 1 card attempt(s); 0 attempt(s) unavailable.')->assertSuccessful()->run();
+        $this->actingAs($admin)->postJson(route('admin.projects.payment.verify', [$project, $invoice]))->assertOk()->assertJsonPath('status', 'completed');
+        $this->actingAs($customer);
         $this->postJson($check)->assertOk()->assertJsonPath('status', 'completed');
         $event = $project->events()->where('action', 'card_payment_verified')->sole();
-        $this->assertNull($event->user_id);
-        $this->assertSame('scheduled', $event->details['trigger']);
+        $this->assertSame($admin->id, $event->user_id);
+        $this->assertSame('manual_check', $event->details['trigger']);
         $this->assertSame('127.85', (string) $invoice->fresh()->balance());
         $this->assertDatabaseCount('project_payments', 1);
 
         $refund = ['reference' => (string) Str::uuid(), 'status' => 'refunded', 'received_on' => today()->toDateString(),
             'method' => 'Card', 'external_reference' => 'EXTERNAL-001', 'refund_reason' => 'Private refund note', 'amount' => '22.15'];
-        $record = route('admin.projects.payment', [$project, $invoice]);
-        $this->postJson($record, $refund)->assertForbidden();
-        $this->actingAs($admin)->postJson($record, array_replace($refund, ['status' => 'completed']))->assertUnprocessable();
-        $this->postJson($record, array_replace($refund, ['refund_reason' => '']))->assertUnprocessable()->assertJsonValidationErrors('refund_reason');
-        $this->post($record, $refund)->assertRedirect()->assertSessionHasNoErrors();
-        $this->post($record, $refund)->assertRedirect()->assertSessionHasNoErrors();
+        $invoicePath = '/admin/projects/'.$project->reference.'/invoices/'.$invoice->id;
+        $this->actingAs($admin)->postJson($invoicePath.'/payments', $refund)->assertNotFound();
+        $historicalRefund = $invoice->payments()->create($refund + ['provider' => 'manual', 'recorded_by' => $admin->id]);
+        $this->patchJson($invoicePath.'/refunds/'.$historicalRefund->id, ['refund_reason' => 'Modified'])->assertNotFound();
         $this->assertDatabaseHas('project_payments', ['status' => 'refunded', 'recorded_by' => $admin->id, 'refund_reason' => 'Private refund note']);
-        $this->postJson($record, array_replace($refund, ['reference' => (string) Str::uuid(), 'external_reference' => 'external-001']))
-            ->assertUnprocessable()->assertJsonValidationErrors('billing');
-        $this->postJson($record, array_replace($refund, ['reference' => (string) Str::uuid(), 'amount' => '50.01']))->assertUnprocessable();
         $this->postJson(route('admin.projects.invoice', [$project, $invoice]), ['status' => 'cancelled', 'revision' => 0])->assertUnprocessable();
         $invoice->payments()->create(['reference' => (string) Str::uuid(), 'provider' => 'manual', 'status' => 'completed', 'amount' => '61.00']);
         $this->assertSame([
             'Approved Project Value' => '300.00', 'Total Invoiced' => '200.00', 'Total Paid' => '50.00',
             'Outstanding on Issued Invoices' => '150.00', 'Approved Work Not Yet Invoiced' => '100.00', 'Remaining Project Balance' => '250.00',
         ], app(ProjectFinance::class)->snapshot($project)['figures']);
+        $this->get(route('admin.projects.show', $project))->assertOk()->assertSee('Private refund note')->assertDontSee('Record an external refund')->assertDontSee('Edit refund details');
+        $this->get(route('admin.dashboard'))->assertOk()
+            ->assertViewHas('billing', fn ($billing) => $billing['outstanding'] === '150.00' && $billing['count'] === 1);
         $this->actingAs($customer)->get(route('project-detail', $project))->assertOk()->assertDontSee('Private refund note')->assertDontSee('EXTERNAL-001');
+        $this->get(route('dashboard'))->assertOk()->assertSee($customer->first_name)
+            ->assertViewHas('billing', fn ($billing) => $billing['outstanding'] === '150.00' && $billing['count'] === 1);
+        $this->actingAs(User::factory()->create())->get(route('dashboard'))->assertOk()
+            ->assertViewHas('billing', fn ($billing) => $billing['outstanding'] === '0.00' && $billing['recent']->isEmpty());
     }
 
     private function project(): array

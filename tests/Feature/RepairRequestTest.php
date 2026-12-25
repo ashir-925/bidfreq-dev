@@ -68,6 +68,8 @@ class RepairRequestTest extends TestCase
         $attachment = $repair->files()->firstOrFail();
         Storage::disk('local')->assertExists($attachment->path);
         $this->get(route('repair-requests.download', [$repair, $attachment]))->assertDownload('first.jpg');
+        $this->get(route('repair-requests.image', [$repair, $attachment]))
+            ->assertOk()->assertHeader('Content-Type', 'image/jpeg')->assertHeader('X-Content-Type-Options', 'nosniff');
         $this->get(route('estimate-request'))->assertOk()->assertSee($repair->number());
         $this->get(route('repair-requests.show', $repair))->assertOk()->assertSee('Under Review')->assertDontSee('ai_pending');
 
@@ -347,7 +349,8 @@ class RepairRequestTest extends TestCase
         Queue::assertPushed(SendRepairRequestNotice::class, fn ($job) => $job->kind === 'revised' && $job->releaseId === $second->id);
         $this->get(route('admin.estimates'))->assertOk()->assertDontSee($repair->number());
         $this->get(route('admin.estimates', ['view' => 'all']))->assertOk()->assertSee($repair->number());
-        $this->get(route('admin.dashboard'))->assertOk()->assertDontSee($repair->number());
+        $this->get(route('admin.dashboard'))->assertOk()
+            ->assertViewHas('estimateQueue', fn ($queue) => ! $queue->contains('id', $repair->id));
         $this->actingAs($customer)->get(route('dashboard'))->assertOk()->assertSee($repair->number())->assertSee('Review estimate');
         $this->get(route('repair-requests.show', $repair))->assertOk()->assertSee('Superseded');
         $this->postJson($decision, ['release_id' => $second->id, 'decision' => 'cancel'])->assertUnprocessable()->assertJsonValidationErrors('decision');

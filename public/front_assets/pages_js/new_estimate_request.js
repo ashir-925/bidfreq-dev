@@ -604,15 +604,4 @@
     return (bytes / Math.pow(1024, i)).toFixed(i ? 1 : 0) + ' ' + units[i];
   }
 
-  // ================================================================
-  // NAV TOGGLE
-  // ================================================================
-  document.getElementById('navToggle').addEventListener('click', function () {
-    var app = document.getElementById('app');
-    if (window.matchMedia('(max-width: 860px)').matches) {
-      app.classList.toggle('is-nav-open');
-    } else {
-      app.classList.toggle('is-collapsed');
-    }
-  });
 })();

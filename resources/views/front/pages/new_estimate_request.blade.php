@@ -1,5 +1,6 @@
 @extends('front.layout.app')
-@section('title', 'Dashboard · BidFreq™')
+@section('title', 'New estimate request · BidFreq')
+@section('workspace', 'enabled')
 
 
 @push('styles')
@@ -8,7 +9,7 @@
 
 @section('content')
 
-   <main class="app-content">
+   <main class="app-content workspace-page">
 
       <nav class="breadcrumbs" aria-label="Breadcrumb">
         <a href="{{ route('dashboard') }}">Home</a>

@@ -153,7 +153,8 @@ class ProjectBillingController extends Controller
         return ['lines' => $lines, 'total' => (string) $total];
     }
 
-    public function record(Request $request, Project $project, ProjectInvoice $invoice)
+    // Retained for reference. Refund recording and editing are disabled in the web application.
+    private function record(Request $request, Project $project, ProjectInvoice $invoice)
     {
         Gate::authorize('manage', Project::class);
         abort_unless((int) $invoice->project_id === $project->id, 404);
@@ -186,7 +187,7 @@ class ProjectBillingController extends Controller
         });
     }
 
-    public function refundDetails(Request $request, Project $project, ProjectInvoice $invoice, ProjectPayment $payment)
+    private function refundDetails(Request $request, Project $project, ProjectInvoice $invoice, ProjectPayment $payment)
     {
         Gate::authorize('manage', Project::class);
         abort_unless((int) $invoice->project_id === $project->id && (int) $payment->project_invoice_id === $invoice->id
