@@ -53,6 +53,10 @@ document.querySelectorAll('[data-stripe-payment]').forEach((form) => {
                 message('The card payment failed. Check the card details or try another card.', 'danger');
                 return;
             }
+            if (result.status === 'none') {
+                message('There is no card payment to check. Use Pay Now to start a payment.');
+                return;
+            }
             confirm.hidden = true;
             message('Payment pending. Check the status before trying again.');
         } catch {

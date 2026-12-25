@@ -36,10 +36,10 @@
                 <dt class="proj-header__meta-label">Target completion</dt>
                 <dd class="proj-header__meta-value">{{ $project->estimated_completion_date?->format('M j, Y') ?? 'Not scheduled' }}</dd>
             </div>
-            @if ($staff || $project->estimator)
+            @if ($staff || $project->estimator_id)
                 <div class="proj-header__meta-item">
-                    <dt class="proj-header__meta-label">Assigned estimator</dt>
-                    <dd class="proj-header__meta-value">{{ $project->estimator?->name ?? 'Unassigned' }}</dd>
+                    <dt class="proj-header__meta-label">{{ $staff ? 'Assigned estimator' : 'Project team' }}</dt>
+                    <dd class="proj-header__meta-value">{{ $staff ? ($project->estimator?->name ?? 'Unassigned') : 'Assigned' }}</dd>
                 </div>
             @endif
             <div class="proj-header__meta-item">

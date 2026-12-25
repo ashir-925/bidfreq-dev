@@ -126,6 +126,8 @@ class RepairRequestTest extends TestCase
         $this->assertSame('25.000000', $first->details['line']['rate']);
         $this->assertSame('20.00', $draft->fresh()->total);
         $this->assertCount(2, $draft->excludedLines);
+        $removed->forceFill(['flags' => [DraftPricing::MEASUREMENTS_CHANGED]])->save();
+        $this->get(route('admin.estimates'))->assertOk()->assertDontSee('Review flags');
         $this->assertFalse($removed->fresh()->publish_requested);
         $this->assertNull($removed->fresh()->published_task_id);
         $this->postJson(route('admin.repair-requests.lines.publish', [$repair, $removed]), ['review_version' => 1])->assertNotFound();
@@ -143,6 +145,7 @@ class RepairRequestTest extends TestCase
         $this->assertTrue(now()->equalTo($restored->created_at));
         $this->assertSame($first->id, $restored->details['exclusion_event_id']);
         $this->assertNull($removed->fresh()->line_total);
+        $this->get(route('admin.estimates'))->assertOk()->assertSee('Review flags');
         $this->assertSame('20.00', $draft->fresh()->total);
         $this->patchJson($save, ['review_version' => 2, 'review_note' => 'Separate scope confirmed', 'lines' => [
             ['line_id' => $kept->id],
@@ -552,6 +555,38 @@ class RepairRequestTest extends TestCase
         $this->assertNull($result['error']);
         $this->assertSame('gemini-3.1-flash-lite', $result['model']);
         Http::assertSentCount(2);
+    }
+
+    public function test_production_requires_explicit_approval_before_sending_gemini_evidence(): void
+    {
+        $this->app->instance('env', 'production');
+        config([
+            'estimate_requests.gemini_allow_production_evidence' => false,
+            'estimate_requests.gemini_model' => 'gemini-3.1-flash-lite',
+            'estimate_requests.gemini_fallback_model' => null,
+        ]);
+        $this->fakeAnalysis();
+        $provider = app(EstimateAiProvider::class);
+        $input = ['instruction' => 'Fixture', 'evidence' => [], 'files' => []];
+        $this->assertSame('configuration_unavailable', $provider->analyze($input)['failure_reason']);
+        Http::assertNothingSent();
+
+        config(['estimate_requests.gemini_allow_production_evidence' => true]);
+        $this->assertNull($provider->analyze($input)['error']);
+        Http::assertSentCount(1);
+    }
+
+    public function test_missing_gemini_configuration_goes_to_staff_review_without_retrying(): void
+    {
+        config(['estimate_requests.gemini_key' => null]);
+        $customer = User::factory()->create();
+        $this->actingAs($customer)->postJson(route('repair-requests.store'), $this->payload())->assertCreated();
+        $repair = RepairRequest::sole();
+        (new AnalyzeRepairRequest($repair->id, 1))->handle(app(EstimateAiProvider::class), app(DraftPricing::class));
+
+        $this->assertSame('ai_failed', $repair->fresh()->status);
+        $this->assertNull($repair->attempts()->sole()->retry_at);
+        Http::assertNothingSent();
     }
 
     public function test_estimate_display_formats_decimal_values_without_changing_them(): void

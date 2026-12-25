@@ -44,7 +44,12 @@ class StaffRepairRequestController extends Controller
         }
         unset($filters['filter']);
 
-        $query = RepairRequest::query()->with(['draft.lines', 'customer', 'currentRelease']);
+        $query = RepairRequest::query()->with([
+            'draft' => fn ($draft) => $draft->withExists([
+                'lines as has_review_flags' => fn ($lines) => $lines->whereJsonLength('flags', '>', 0),
+            ]),
+            'customer', 'currentRelease',
+        ]);
         if (! $allEstimates) {
             $query->whereIn('status', RepairRequest::ADMIN_ACTION_STATUSES);
         }

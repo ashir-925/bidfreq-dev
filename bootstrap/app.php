@@ -1,5 +1,7 @@
 <?php
 
+use App\Http\Middleware\RequestTrace;
+use App\Support\ProjectBillingLog;
 use App\Support\ReportFailure;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
@@ -14,6 +16,7 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
+        $middleware->prepend(RequestTrace::class);
         $middleware->redirectUsersTo(fn (Request $request) => route($request->user()->dashboardRoute()));
         $middleware->authenticateSessions();
         $middleware->trimStrings(except: ['token']);
@@ -24,8 +27,8 @@ return Application::configure(basePath: dirname(__DIR__))
         $exceptions->report(fn (Throwable $e) => ReportFailure::log($e, 'request.failed'))->stop();
         $exceptions->respond(function (Response $response, Throwable $exception, Request $request) {
             $status = $response->getStatusCode();
-            if (in_array($status, [403, 404], true) && ($request->routeIs('*.projects.payment.*', 'projects.payment.*', 'admin.projects.invoice', 'admin.projects.payment', 'admin.projects.refund'))) {
-                \App\Support\ProjectBillingLog::record('billing.access_denied', [
+            if (in_array($status, [403, 404], true) && $request->routeIs('admin.projects.payment.*', 'projects.payment.*', 'admin.projects.invoice')) {
+                ProjectBillingLog::record('billing.access_denied', [
                     'actor_id' => $request->user()?->id, 'route' => $request->route()?->getName(), 'status' => $status,
                 ]);
             }
@@ -37,6 +40,7 @@ return Application::configure(basePath: dirname(__DIR__))
                     ? 'Too many requests. Please try again in '.$response->headers->get('Retry-After').' seconds.'
                     : 'Too many requests. Please wait a moment and try again.',
                 500 => 'Something went wrong. Please try again.',
+                503 => 'This service is temporarily unavailable. Please try again shortly.',
                 default => null,
             };
 
@@ -48,6 +52,7 @@ return Application::configure(basePath: dirname(__DIR__))
                 'Retry-After' => $response->headers->get('Retry-After'),
                 'X-RateLimit-Limit' => $response->headers->get('X-RateLimit-Limit'),
                 'X-RateLimit-Remaining' => $response->headers->get('X-RateLimit-Remaining'),
+                RequestTrace::HEADER => $request->attributes->get(RequestTrace::ATTRIBUTE),
             ], fn ($value) => $value !== null);
 
             return $request->expectsJson()

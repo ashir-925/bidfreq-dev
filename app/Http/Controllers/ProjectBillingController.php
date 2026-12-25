@@ -153,82 +153,6 @@ class ProjectBillingController extends Controller
         return ['lines' => $lines, 'total' => (string) $total];
     }
 
-    // Retained for reference. Refund recording and editing are disabled in the web application.
-    private function record(Request $request, Project $project, ProjectInvoice $invoice)
-    {
-        Gate::authorize('manage', Project::class);
-        abort_unless((int) $invoice->project_id === $project->id, 404);
-        $data = $request->validate($this->refundRules() + [
-            'amount' => self::MONEY, 'reference' => 'required|uuid', 'status' => 'required|in:refunded',
-        ]);
-        $staffId = $request->user()->id;
-        return $this->mutate($request, $project, function (Project $current) use ($invoice, $data, $staffId) {
-            $invoice = $current->invoices()->with('payments')->findOrFail($invoice->id);
-            $data['reference'] = strtolower($data['reference']);
-            $recorded = ProjectPayment::where('reference', $data['reference'])->first();
-            if ($recorded) {
-                if ($recorded->project_invoice_id !== $invoice->id || $recorded->status !== 'refunded'
-                    || ! ProjectFinance::money($data['amount'])->isEqualTo($recorded->amount)) {
-                    $this->invalid('This refund reference has already been used.');
-                }
-                return null;
-            }
-            if ($invoice->status !== 'sent' || $this->openAttempt($invoice)
-                || ProjectFinance::money($data['amount'])->isGreaterThan($invoice->netPaid())) {
-                $this->invalid('Refunds must be recorded against an issued invoice, within its refundable amount, after resolving open card attempts.');
-            }
-            $this->checkRefundReference($invoice, $data['external_reference']);
-            $refund = $invoice->payments()->create($data + ['provider' => 'manual', 'recorded_by' => $staffId]);
-
-            return ['refund_recorded', [
-                'invoice_id' => $invoice->id, 'payment_id' => $refund->id, 'payment_reference' => $refund->reference,
-                'after' => $refund->only(['amount', 'status', 'received_on', 'method', 'external_reference', 'refund_reason', 'recorded_by']),
-            ]];
-        });
-    }
-
-    private function refundDetails(Request $request, Project $project, ProjectInvoice $invoice, ProjectPayment $payment)
-    {
-        Gate::authorize('manage', Project::class);
-        abort_unless((int) $invoice->project_id === $project->id && (int) $payment->project_invoice_id === $invoice->id
-            && $payment->provider === 'manual' && $payment->status === 'refunded', 404);
-        $values = $request->validate($this->refundRules());
-
-        return $this->mutate($request, $project, function () use ($invoice, $payment, $values) {
-            $payment->refresh();
-            $this->checkRefundReference($invoice, $values['external_reference'], $payment->id);
-            $before = $payment->only(array_keys($values));
-            $payment->fill($values);
-            if (! $payment->isDirty()) {
-                return null;
-            }
-            $payment->save();
-
-            return ['refund_details_updated', [
-                'invoice_id' => $invoice->id, 'payment_id' => $payment->id, 'payment_reference' => $payment->reference,
-                'before' => $before, 'after' => $payment->only(array_keys($values)),
-            ]];
-        });
-    }
-
-    private function refundRules(): array
-    {
-        return [
-            'received_on' => 'required|date_format:Y-m-d|before_or_equal:today',
-            'method' => 'required|string|max:80', 'external_reference' => 'required|string|max:150',
-            'refund_reason' => 'required|string|max:1000',
-        ];
-    }
-
-    private function checkRefundReference(ProjectInvoice $invoice, string $reference, ?int $except = null): void
-    {
-        $refunds = $invoice->payments()->where('status', 'refunded')
-            ->when($except !== null, fn ($query) => $query->whereKeyNot($except))->pluck('external_reference');
-        if ($refunds->contains(fn ($value) => $value !== null && strcasecmp($value, $reference) === 0)) {
-            $this->invalid('A refund with this external reference is already recorded on the invoice.');
-        }
-    }
-
     private function openAttempt(ProjectInvoice $invoice): bool
     {
         return $invoice->payments->contains(fn ($payment) => $payment->provider !== 'manual'
@@ -270,7 +194,7 @@ class ProjectBillingController extends Controller
             }
             $beforeStatus = $details['before']['status'] ?? null;
             $afterStatus = $details['after']['status'] ?? null;
-            if (($beforeStatus !== $afterStatus && in_array('sent', [$beforeStatus, $afterStatus], true)) || $action === 'refund_recorded') {
+            if ($beforeStatus !== $afterStatus && in_array('sent', [$beforeStatus, $afterStatus], true)) {
                 ProjectBillingLog::record('billing.project_summary_changed', $context + $details + ['trigger' => $action]);
             }
             $orderIds = collect([...($details['before']['lines'] ?? []), ...($details['after']['lines'] ?? [])])

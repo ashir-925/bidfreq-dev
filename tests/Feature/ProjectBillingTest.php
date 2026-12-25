@@ -42,7 +42,9 @@ class ProjectBillingTest extends TestCase
         $this->assertSame('224.70', $finance->snapshot($project)['sources']['estimate']['available']);
         $this->assertSame('75.30', $finance->snapshot($project)['sources']['order:'.$order->id]['available']);
         $this->actingAs($customer)->get(route('project-detail', $project))->assertOk()->assertDontSee('Installment invoice #'.$initial->id);
-        $this->postJson(route('projects.payment.start', [$project, $initial]), ['amount' => '10.00', 'reference' => (string) Str::uuid()])->assertUnprocessable();
+        $this->postJson(route('projects.payment.start', [$project, $initial]), ['amount' => '10.00', 'reference' => (string) Str::uuid()])->assertNotFound();
+        $this->postJson(route('projects.payment.verify', [$project, $initial]))->assertNotFound();
+        $this->postJson(route('projects.payment.cancel', [$project, $initial]))->assertNotFound();
 
         $this->actingAs($admin)->postJson($create, $this->invoice(['estimate' => '224.71']))->assertUnprocessable();
         $this->postJson($create, $this->invoice(['order:'.$pending->id => '1.00']))->assertUnprocessable();
@@ -65,6 +67,8 @@ class ProjectBillingTest extends TestCase
         $this->post(route('admin.projects.invoice', [$project, $reservation]), ['status' => 'cancelled', 'revision' => 0])
             ->assertRedirect()->assertSessionHasNoErrors();
         $this->assertSame('cancelled', $reservation->fresh()->status);
+        $this->actingAs($customer)->postJson(route('projects.payment.verify', [$project, $reservation]))->assertNotFound();
+        $this->actingAs($admin);
         $this->assertSame('75.00', $finance->snapshot($project)['sources']['order:'.$order->id]['available']);
         $this->postJson($create, $this->invoice(['order:'.$order->id => '75.01']))->assertUnprocessable();
 
@@ -80,6 +84,25 @@ class ProjectBillingTest extends TestCase
         $this->assertSame(1, $project->events()->where('action', 'invoice_issued')->count());
         $this->assertSame(1, $project->events()->where('action', 'invoice_cancelled')->count());
         Http::assertNothingSent();
+    }
+
+    public function test_dashboard_invoice_links_open_the_correct_admin_page_behind_newer_drafts(): void
+    {
+        [$project, $admin, $customer] = $this->project();
+        $create = route('admin.projects.invoice', $project);
+        $this->actingAs($admin)->post($create, $this->invoice(['estimate' => '50.00']))->assertRedirect();
+        $issued = $project->invoices()->sole();
+        for ($i = 0; $i < 10; $i++) {
+            $this->post($create, $this->invoice(['estimate' => '1.00'], 'draft'))->assertSessionHasNoErrors();
+        }
+        $latestDraft = $project->invoices()->firstOrFail();
+        $params = ['project' => $project, 'invoice' => $issued->id];
+
+        $this->get(route('admin.dashboard'))->assertSee(route('admin.projects.show', $params).'#invoice-'.$issued->id);
+        $this->get(route('admin.projects.show', $params))->assertOk()->assertSee('id="invoice-'.$issued->id.'"', false)
+            ->assertDontSee('id="invoice-'.$latestDraft->id.'"', false);
+        $this->actingAs($customer)->get(route('project-detail', $params))->assertOk()
+            ->assertSee('id="invoice-'.$issued->id.'"', false)->assertDontSee('id="invoice-'.$latestDraft->id.'"', false);
     }
 
     public function test_interrupted_payments_require_a_manual_check_and_cannot_credit_twice(): void

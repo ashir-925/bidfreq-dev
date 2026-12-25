@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\{Estimator, Project, ProjectDailyReport, User};
+use App\Http\Middleware\RequestTrace;
 use App\Support\ReportFailure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\{Gate, Log};
@@ -68,9 +69,16 @@ class BusinessDirectoryController extends Controller
         ]);
         try {
             $contact = $estimator ?? new Estimator();
-            $before = $contact->exists ? $contact->only(array_keys($data)) : null;
-            $contact->fill($data)->save();
-            Log::channel('daily')->info('Estimator contact saved', ['user_id' => $request->user()->id, 'estimator_id' => $contact->id, 'before' => $before, 'after' => $data]);
+            $action = $contact->exists ? 'estimator.updated' : 'estimator.created';
+            $contact->fill($data);
+            $changedFields = array_keys($contact->getDirty());
+            $contact->save();
+            Log::channel('daily')->info($action, [
+                'request_id' => $request->attributes->get(RequestTrace::ATTRIBUTE),
+                'actor_id' => $request->user()->id,
+                'estimator_id' => $contact->id,
+                'changed_fields' => $changedFields,
+            ]);
             return redirect()->route('admin.estimators.show', $contact)->with('status', 'Estimator saved.');
         } catch (Throwable $exception) {
             ReportFailure::log($exception, 'estimator.save', $request->user()->id);

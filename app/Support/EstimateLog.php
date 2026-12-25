@@ -2,6 +2,7 @@
 
 namespace App\Support;
 
+use App\Http\Middleware\RequestTrace;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
@@ -25,6 +26,9 @@ class EstimateLog
                 $context['sqlstate'] = $exception->getCode();
             }
         }
-        Log::channel('daily')->log($level, 'BidFreq '.$action, ['action' => $action] + $context);
+        Log::channel('daily')->log($level, 'BidFreq '.$action, [
+            'action' => $action,
+            'request_id' => request()->attributes->get(RequestTrace::ATTRIBUTE),
+        ] + $context);
     }
 }

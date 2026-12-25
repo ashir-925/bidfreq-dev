@@ -29,7 +29,8 @@ PROMPT;
     public function analyze(array $input): array
     {
 
-        if (! app()->environment('local', 'testing') || blank(config('estimate_requests.gemini_key'))) {
+        if (blank(config('estimate_requests.gemini_key'))
+            || (! app()->environment('local', 'testing') && ! config('estimate_requests.gemini_allow_production_evidence'))) {
             return ['error' => 'Gemini is unavailable in this environment.', 'failure_reason' => 'configuration_unavailable', 'raw' => null];
         }
 

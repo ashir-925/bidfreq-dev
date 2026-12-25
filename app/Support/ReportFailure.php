@@ -2,6 +2,7 @@
 
 namespace App\Support;
 
+use App\Http\Middleware\RequestTrace;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Log;
 use PDOException;
@@ -15,11 +16,13 @@ class ReportFailure
         // Raw exception text can contain SQL bindings, transport credentials or reset links.
         Log::channel('daily')->error('BidFreq operation failed', [
             'action' => $action,
+            'request_id' => $request->attributes->get(RequestTrace::ATTRIBUTE),
             'route' => $request->route()?->getName(),
             'user_id' => $userId ?? (Auth::hasUser() ? Auth::id() : null),
             'exception' => $exception::class,
-            'message' => $exception instanceof PDOException
-                ? 'Database error (SQLSTATE '.$exception->getCode().').' : 'The operation raised an internal exception.',
+            'exception_origin' => basename($exception->getFile()).':'.$exception->getLine(),
+            'sqlstate' => $exception instanceof PDOException && preg_match('/^[A-Z0-9]{5}$/D', (string) $exception->getCode())
+                ? (string) $exception->getCode() : null,
         ]);
     }
 }

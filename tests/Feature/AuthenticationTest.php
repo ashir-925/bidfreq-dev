@@ -11,6 +11,7 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\URL;
+use Illuminate\Support\Str;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
 use Tests\TestCase;
@@ -177,12 +178,37 @@ class AuthenticationTest extends TestCase
 
     public function test_http_errors_have_friendly_html_and_json_responses(): void
     {
-        foreach ([403, 404, 419, 429, 500] as $status) {
+        foreach ([403, 404, 419, 429, 500, 503] as $status) {
             \Illuminate\Support\Facades\Route::get("/test-http-error/{$status}", fn () => abort($status, 'Internal details'));
             $this->get("/test-http-error/{$status}")->assertStatus($status)->assertDontSee('Internal details');
             $this->getJson("/test-http-error/{$status}")->assertStatus($status)->assertJsonStructure(['message'])
                 ->assertDontSee('Internal details');
         }
+    }
+
+    public function test_estimator_audit_log_uses_the_server_request_id_and_omits_contact_values(): void
+    {
+        $admin = User::factory()->create(['role' => 'admin']);
+        $entry = null;
+        Log::shouldReceive('channel')->with('daily')->once()->andReturnSelf();
+        Log::shouldReceive('info')->once()->with('estimator.created', \Mockery::on(function (array $context) use (&$entry) {
+            $entry = $context;
+            return true;
+        }));
+
+        $response = $this->actingAs($admin)->withHeader('X-Request-ID', 'untrusted-value')
+            ->post(route('admin.estimators.store'), [
+                'name' => 'Test Estimator', 'email' => 'private@example.test', 'phone' => '555-0100', 'active' => '1',
+            ])->assertRedirect()->assertSessionHasNoErrors();
+
+        $id = $response->headers->get('X-Request-ID');
+        $this->assertTrue(Str::isUuid($id));
+        $this->assertSame([
+            'request_id' => $id,
+            'actor_id' => $admin->id,
+            'estimator_id' => \App\Models\Estimator::sole()->id,
+            'changed_fields' => ['name', 'phone', 'email', 'active'],
+        ], $entry);
     }
 
 

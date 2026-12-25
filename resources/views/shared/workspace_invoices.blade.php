@@ -7,7 +7,7 @@
             @php($netPaid = $invoice->netPaid())
             <div class="workspace-list__row">
                 <div>
-                    <a class="workspace-list__title" href="{{ route($staff ? 'admin.projects.show' : 'project-detail', $invoice->project) }}#invoice-{{ $invoice->id }}">Invoice #{{ $invoice->id }}</a>
+                    <a class="workspace-list__title" href="{{ route($staff ? 'admin.projects.show' : 'project-detail', ['project' => $invoice->project, 'invoice' => $invoice->id]) }}#invoice-{{ $invoice->id }}">Invoice #{{ $invoice->id }}</a>
                     <p class="text-muted">{{ $invoice->project->address }} · Due {{ $invoice->due_date->format('M j') }}</p>
                 </div>
                 <div class="workspace-list__end">

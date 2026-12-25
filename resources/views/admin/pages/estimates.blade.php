@@ -98,7 +98,7 @@
                     <td data-label="Priority">{{ ucfirst($repair->priority) }}</td>
                     <td class="num" data-label="Estimate amount">@if ($repair->draft)${{ $repair->draft->total }}@else — @endif
                         @if ($repair->draft?->over_nte)<span class="badge badge--danger">Over NTE</span>@endif
-                        @if ($repair->draft?->lines->contains(fn ($line) => $line->flags !== []))<span class="badge badge--blue">Review flags</span>@endif</td>
+                        @if ($repair->draft?->has_review_flags)<span class="badge badge--blue">Review flags</span>@endif</td>
                     <td class="num" data-label="NTE">{{ $repair->nte === null ? '—' : '$'.$repair->nte }}</td>
                     <td data-label="Submitted">{{ $repair->created_at->format('M j, Y H:i') }}</td>
                     <td class="actions workspace-cell-wide"><a class="btn btn--secondary btn--sm" href="{{ route('admin.estimate-review', $repair) }}">{{ $allEstimates ? 'View estimate' : 'Review' }}</a></td>

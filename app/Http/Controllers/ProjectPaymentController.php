@@ -81,6 +81,7 @@ class ProjectPaymentController extends Controller
             abort_unless($request->user()->id === (int) $project->user_id, 403);
         }
         abort_unless((int) $invoice->project_id === $project->id, 403);
+        abort_if(! $request->routeIs('admin.*') && $invoice->status !== 'sent', 404);
     }
 
     private function failure(string $event, Request $request, Project $project, ProjectInvoice $invoice, Throwable $exception): void

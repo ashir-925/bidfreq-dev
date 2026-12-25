@@ -265,8 +265,10 @@ class AnalyzeRepairRequest implements ShouldQueue
         if ($credentialRejected) {
             $reason = 'credential_rejected';
         }
+        $configurationRequired = in_array($reason, ['configuration_unavailable', 'invalid_model_configuration'], true);
         $count = $persistence ? $attempt->persistence_failures + 1 : $attempt->attempt;
-        $retry = ! $credentialRejected && $count < ($persistence ? self::MAX_PERSISTENCE_FAILURES : $this->maximumAttempts());
+        $retry = ! $credentialRejected && ! $configurationRequired
+            && $count < ($persistence ? self::MAX_PERSISTENCE_FAILURES : $this->maximumAttempts());
         $delay = self::RETRY_DELAYS[min($count - 1, count(self::RETRY_DELAYS) - 1)];
         $changed = DB::transaction(function () use ($attempt, $result, $persistence, $count, $retry, $delay, $reason, $status, $credentialRejected) {
             $repair = RepairRequest::lockForUpdate()->find($this->requestId);
@@ -299,6 +301,7 @@ class AnalyzeRepairRequest implements ShouldQueue
             'outcome' => 'failed', 'stage' => $stage, 'failure_reason' => $reason, 'http_status' => $status,
             'retry_decision' => match (true) {
                 $credentialRejected => 'credential_required',
+                $configurationRequired => 'configuration_required',
                 ! $retry => 'exhausted',
                 $persistence => 'reuse_response',
                 default => 'retry_provider',

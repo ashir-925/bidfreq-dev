@@ -62,16 +62,22 @@ class ProjectController extends Controller
             return view('front.pages.project_detail', ['project' => null]);
         }
         Gate::authorize('view', $project);
-        $project->load(['release', 'repairRequest', 'estimator:id,name,active']);
+        $project->load(['release', 'repairRequest']);
         if ($staff) {
-            $project->load('customer');
+            $project->load(['customer', 'estimator:id,name,active']);
         }
-        [$orders, $financial, $invoices] = DB::transaction(function () use ($project, $staff, $finance) {
+        $invoiceId = $request->integer('invoice');
+        [$orders, $financial, $invoices] = DB::transaction(function () use ($project, $staff, $finance, $invoiceId, $request) {
             $orders = $project->changeOrders()->when(! $staff, fn ($query) => $query->where('status', 'approved'))->get();
             $project->setRelation('changeOrders', $orders);
             $financial = $finance->snapshot($project);
-            $invoices = $project->invoices()->when(! $staff, fn ($query) => $query->where('status', 'sent'))
-                ->with('payments')->paginate(10, ['*'], 'invoice_page')->withQueryString()->fragment('project-billing');
+            $invoiceQuery = $project->invoices()->when(! $staff, fn ($query) => $query->where('status', 'sent'));
+            $invoicePage = null;
+            if ($invoiceId > 0 && (clone $invoiceQuery)->whereKey($invoiceId)->exists()) {
+                $invoicePage = intdiv((clone $invoiceQuery)->where('id', '>', $invoiceId)->count(), 10) + 1;
+            }
+            $invoices = $invoiceQuery->with('payments')->paginate(10, ['*'], 'invoice_page', $invoicePage)
+                ->appends(array_diff_key($request->query(), ['invoice' => true]))->fragment('project-billing');
 
             return [$orders, $financial, $invoices];
         });

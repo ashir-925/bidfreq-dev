@@ -110,7 +110,8 @@ class ProjectWorkflowTest extends TestCase
         $additional = ['reference' => (string) Str::uuid(), 'invoice_type' => 'additional', 'orders' => [$order->id], 'due_date' => today()->toDateString(), 'status' => 'sent'];
         $this->post(route('admin.projects.invoice', $project), $additional)->assertRedirect()->assertSessionHasNoErrors();
         $this->postJson(route('admin.projects.invoice', $project), array_replace($additional, ['reference' => (string) Str::uuid()]))->assertUnprocessable();
-        $this->actingAs($customer)->get(route('project-detail', $project))->assertOk()->assertSee('$200.00');
+        $this->actingAs($customer)->get(route('project-detail', $project))->assertOk()->assertSee('$200.00')
+            ->assertSee('Project team')->assertDontSee($replacement->name)->assertDontSee($replacement->email);
 
         $this->actingAs($admin)->patchJson(route('admin.projects.update', $project), ['status' => 'completed'])->assertUnprocessable();
         $this->post(route('admin.projects.walkthrough', $project), [
