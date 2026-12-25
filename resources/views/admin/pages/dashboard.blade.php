@@ -33,12 +33,12 @@
             </a>
           </div>
         </div>
-        <div class="admin-dashboard__clock" data-dashboard-clock>
+        {{-- <div class="admin-dashboard__clock" data-dashboard-clock>
           <span class="admin-dashboard__clock-label">Local time</span>
           <time class="admin-dashboard__clock-time" data-dashboard-time>—</time>
           <span class="admin-dashboard__clock-date" data-dashboard-date></span>
           <noscript><span class="admin-dashboard__clock-date">Enable JavaScript to see your local time.</span></noscript>
-        </div>
+        </div> --}}
       </section>
 
       <!-- KPI CARDS -->

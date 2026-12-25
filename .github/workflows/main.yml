@@ -1,0 +1,22 @@
+on:
+  push:
+    branches:
+      - main
+jobs:
+  deploy_job:
+    runs-on: ubuntu-latest
+    name: Deploy Code on cpanel
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v2
+
+      - name: Deploy with Password
+        uses: wlixcc/SFTP-Deploy-Action@v1.2.6
+        with:
+          username: ${{ secrets.FTP_LOCAL_USERNAME }}
+          server: ${{ secrets.FTP_LOCAL_SERVER }}
+          port: 22
+          local_path: "./*"
+          remote_path: ${{ secrets.FTP_LOCAL_PATH }}
+          sftp_only: true
+          password: ${{ secrets.FTP_LOCAL_PASSWORD }}
